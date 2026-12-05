@@ -269,3 +269,126 @@ fn feature_finish_blocks_on_open_questions_then_updates_status_and_changelog_ato
         .assert()
         .success();
 }
+
+#[test]
+fn decision_paragraphs_many_questions_and_chronological_updates_pass_strict_check() {
+    let tmp = TempDir::new().unwrap();
+    let (vault, cfg, repo) = setup_project_with_feature(&tmp);
+    let project_dir = vault.join("project").join("demo");
+
+    // 1. Decision writes Context, Decision, and Trade-offs as separate paragraphs (even with multi-sentence inputs)
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "decision",
+            "add",
+            "--feature",
+            "sync-engine",
+            "--title",
+            "Separate Decision Paragraphs",
+            "--context",
+            "Joining all three fields into one paragraph quickly exceeded five sentences. That triggered paragraph-length warnings on real decisions",
+            "--decision",
+            "Render Context, Decision, and Trade-offs as separate labelled paragraphs. Keep each paragraph concise and readable",
+            "--tradeoffs",
+            "Slightly taller entries in Markdown. Much easier to scan and edit without tripping sentence limits",
+            "--date",
+            "2026-12-06",
+        ])
+        .assert()
+        .success();
+
+    let impl_text = fs::read_to_string(
+        project_dir
+            .join("features")
+            .join("01-sync-engine")
+            .join("implementation.md"),
+    )
+    .unwrap();
+    assert!(impl_text.contains("**Context:** Joining all three fields"));
+    assert!(impl_text.contains("\n\n**Decision:** Render Context"));
+    assert!(impl_text.contains("\n\n**Trade-offs:** Slightly taller entries"));
+
+    // 2. Adding 8 open questions to a feature passes lint without hitting the 6-item narrative bullet cap
+    for idx in 1..=8 {
+        writer_cmd()
+            .current_dir(&repo)
+            .env("WRITER_MD_CONFIG", &cfg)
+            .args([
+                "question",
+                "add",
+                &format!("Open question number {idx} for sync engine?"),
+                "--feature",
+                "sync-engine",
+                "--date",
+                "2026-12-06",
+            ])
+            .assert()
+            .success();
+    }
+
+    // 3. Backdated updates insert in chronological date order BEFORE `2026-12-05 | Feature Started`
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "update",
+            "add",
+            "sync-engine",
+            "--title",
+            "Initial Spike",
+            "--summary",
+            "Prototyped sync loop before formal tracking started. Verified baseline throughput on sample fixtures.",
+            "--date",
+            "2026-11-20",
+        ])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "update",
+            "add",
+            "sync-engine",
+            "--title",
+            "Midway Checkpoint",
+            "--summary",
+            "Hardened retry handling after initial spike. Added structured diagnostics for transient lock errors.",
+            "--date",
+            "2026-11-28",
+        ])
+        .assert()
+        .success();
+
+    let updates = fs::read_to_string(
+        project_dir
+            .join("features")
+            .join("01-sync-engine")
+            .join("updates.md"),
+    )
+    .unwrap();
+    let idx_spike = updates
+        .find("### 2026-11-20 | Initial Spike")
+        .expect("missing 2026-11-20 entry");
+    let idx_mid = updates
+        .find("### 2026-11-28 | Midway Checkpoint")
+        .expect("missing 2026-11-28 entry");
+    let idx_started = updates
+        .find("### 2026-12-05 | Feature Started")
+        .expect("missing 2026-12-05 Feature Started entry");
+    assert!(
+        idx_spike < idx_mid && idx_mid < idx_started,
+        "Expected chronological order in updates.md:\n{updates}"
+    );
+
+    // 4. Whole project passes strict lint check with 0 errors and 0 warnings
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["check", "--strict"])
+        .assert()
+        .success();
+}

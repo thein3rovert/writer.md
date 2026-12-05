@@ -402,10 +402,16 @@ pub fn active_rules(cfg: &LintConfig) -> RulesDocument {
             id: "bullet-hygiene",
             severity: cfg.bullet_hygiene.as_str().to_string(),
             threshold: format!(
-                "Max {} bullets/list, max {} nesting levels, max {} words/bullet",
+                "Max {} bullets/list (exempt: checklists/questions), max {} nesting levels, max {} words/bullet",
                 cfg.max_bullets_per_list, cfg.max_bullet_nesting, cfg.max_words_per_bullet
             ),
-            description: "Keeps bullet lists scannable and blocks mini-essay bullets or nested bullet floods.",
+            description: "Keeps narrative bullet lists scannable while allowing longer task/open-question checklists.",
+        },
+        LintRuleSpec {
+            id: "raw-angle-placeholders",
+            severity: cfg.raw_angle_placeholders.as_str().to_string(),
+            threshold: "Wrap `<placeholder>` tokens in backticks outside code".to_string(),
+            description: "Flags bare angle-bracket placeholders like `ztp-<serial>` outside code that Markdown parsers treat as unclosed HTML tags.",
         },
         LintRuleSpec {
             id: "paragraph-length",
@@ -419,8 +425,8 @@ pub fn active_rules(cfg: &LintConfig) -> RulesDocument {
         LintRuleSpec {
             id: "section-length",
             severity: cfg.section_length.as_str().to_string(),
-            threshold: format!("Max {} words per H2 section", cfg.max_section_words),
-            description: "Prevents AI info-dumps inside a single section.",
+            threshold: format!("Max {} words per H2 section (or per H3 entry)", cfg.max_section_words),
+            description: "Prevents AI info-dumps inside a single section or individual log/decision entry.",
         },
     ];
 
@@ -488,7 +494,7 @@ pub fn agent_instructions() -> &'static str {
         "### Writing Standards & Lint Recovery\n",
         "- Every `##` and `###` heading must follow `Category | Clear Title`.\n",
         "- Open narrative sections with prose (2–5 sentences following Context -> Explanation -> Outcome), not bullet lists.\n",
-        "- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block, collapsible `> [!example]- <Title>` callout, or `<details><summary>...</summary></details>` block; add prose next to diagrams; use structured callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]-`) instead of `**Warning:**`.\n",
+        "- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block, collapsible `> [!example]- <Title>` callout, or `<details><summary>...</summary></details>` block; add prose next to diagrams; wrap `<placeholder>` tokens in backticks; use structured callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]-`) instead of `**Warning:**`.\n",
         "- If a command exits with `LINT_FAILED`, no file was modified—fix every reported line/rule using its `hint` and retry, or run `writer check` to verify the whole project.\n\n",
         "</CRITICAL_INSTRUCTION>\n",
         "<!-- WRITER.MD GUIDELINES END -->\n"

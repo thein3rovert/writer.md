@@ -92,11 +92,11 @@ writer feature finish auth-flow --summary "Shipped auth flow with refresh rotati
 
 ## Enforced Writing Standards
 
-`writer` enforces 11 deterministic AST lint rules (`error` blocks writes; `warn` reports advisories and blocks under `--strict`):
+`writer` enforces 12 deterministic AST lint rules (`error` blocks writes; `warn` reports advisories and blocks under `--strict`):
 
 - **Structure:** required YAML frontmatter (`frontmatter-schema`), ordered H2 sections per doc type (`required-sections`), and `Category | Clear Title` headings (`heading-format`).
-- **Readability:** prose-first narrative openings (`prose-first`), scannable bullet limits (`bullet-hygiene`), adjacent prose on diagrams (`diagram-context`), sentence bounds (`paragraph-length`), and word budgets (`section-length`).
-- **Callouts & Examples:** approved callout types with no `**Warning:**` bold hacks (`callout-types`), collapsible `> [!example]- <Title>` callouts (`collapsible-examples`), and concrete examples on Concepts/Definitions/Usage sections via code blocks, `[!example]-` callouts, or `<details><summary>` (`require-examples`).
+- **Readability:** prose-first narrative openings (`prose-first`), scannable bullet limits on narrative lists while allowing open-question checklists (`bullet-hygiene`), adjacent prose on diagrams (`diagram-context`), sentence bounds (`paragraph-length`), and per-section / per-`###` word budgets (`section-length`).
+- **Callouts, Placeholders & Examples:** approved callout types with no `**Warning:**` bold hacks (`callout-types`), collapsible `> [!example]- <Title>` callouts (`collapsible-examples`), bare `<placeholder>` detection outside code (`raw-angle-placeholders`), and concrete examples on Concepts/Definitions/Usage sections via code blocks, `[!example]-` callouts, or `<details><summary>` (`require-examples`).
 
 ### Customizing Rules in TOML
 

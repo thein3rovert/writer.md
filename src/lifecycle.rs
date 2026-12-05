@@ -1,7 +1,7 @@
 use crate::editor::append_section_body;
 use crate::error::{Result, WriterError};
 use crate::linter::{LintConfig, lint_markdown};
-use crate::markdown::{extract_open_questions, update_frontmatter_field};
+use crate::markdown::{extract_open_questions, extract_section, update_frontmatter_field};
 use crate::scaffold::validate_slug;
 use crate::schema::{
     DocStatus, FEATURE_IMPLEMENTATION_FILE, FEATURE_OVERVIEW_FILE, FEATURE_UPDATES_FILE,
@@ -9,6 +9,7 @@ use crate::schema::{
     PROJECT_OVERVIEW_FILE, humanize_slug,
 };
 use crate::target::{resolve_feature_folder, split_numeric_prefix};
+use chrono::NaiveDate;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -100,8 +101,14 @@ pub fn add_feature_update(
 
     let heading = format!("{date} | {title}");
     let entry = format!("### {heading}\n\n{}", ensure_sentence_end(summary));
-    let (candidate, _) =
-        append_section_body(&existing, "Updates | Feature History", &entry, date, &path)?;
+    let candidate = insert_dated_subsection_in_order(
+        &existing,
+        "Updates | Feature History",
+        date,
+        &entry,
+        date,
+        &path,
+    )?;
 
     validate_before_save(&rel, &candidate, lint_cfg)?;
     fs::write(&path, &candidate).map_err(|source| WriterError::IoWrite {
@@ -154,10 +161,17 @@ pub fn add_decision(
     })?;
 
     let heading = format!("{} | {title}", input.date);
-    let body = build_decision_paragraph(context, decision, input.tradeoffs);
+    let body = build_decision_body(context, decision, input.tradeoffs);
     let entry = format!("### {heading}\n\n{body}");
 
-    let (candidate, _) = append_section_body(&existing, section_name, &entry, input.date, &path)?;
+    let candidate = insert_dated_subsection_in_order(
+        &existing,
+        section_name,
+        input.date,
+        &entry,
+        input.date,
+        &path,
+    )?;
     validate_before_save(&rel, &candidate, lint_cfg)?;
     fs::write(&path, &candidate).map_err(|source| WriterError::IoWrite {
         path: path.clone(),
@@ -300,11 +314,17 @@ pub fn resolve_question(
             "Decisions | Recorded Choices"
         };
         let context = format!("Question raised: {}", matched.text);
-        let body = build_decision_paragraph(&context, answer, input.tradeoffs);
+        let body = build_decision_body(&context, answer, input.tradeoffs);
         let entry = format!("### {heading}\n\n{body}");
 
-        let (with_decision, _) =
-            append_section_body(&candidate, section_name, &entry, input.date, &path)?;
+        let with_decision = insert_dated_subsection_in_order(
+            &candidate,
+            section_name,
+            input.date,
+            &entry,
+            input.date,
+            &path,
+        )?;
         candidate = with_decision;
         promoted_decision = Some(AppendEntryResult {
             relative_path: rel.clone(),
@@ -435,9 +455,10 @@ pub fn finish_feature(
         "### {changelog_heading}\n\n{} Linked feature docs live at `features/{feature}/overview.md`.",
         ensure_sentence_end(summary)
     );
-    let (new_changelog, _) = append_section_body(
+    let new_changelog = insert_dated_subsection_in_order(
         &changelog_raw,
         "Changelog | Release & Feature History",
+        date,
         &changelog_body,
         date,
         &changelog_path,
@@ -538,14 +559,106 @@ fn update_overview_feature_status(
     update_frontmatter_field(&out, "updated", date)
 }
 
-fn build_decision_paragraph(context: &str, decision: &str, tradeoffs: Option<&str>) -> String {
-    let mut parts = vec![ensure_sentence_end(context), ensure_sentence_end(decision)];
+fn build_decision_body(context: &str, decision: &str, tradeoffs: Option<&str>) -> String {
+    let mut parts = vec![
+        format!("**Context:** {}", ensure_sentence_end(context)),
+        format!("**Decision:** {}", ensure_sentence_end(decision)),
+    ];
     if let Some(t) = tradeoffs
         && !t.trim().is_empty()
     {
-        parts.push(ensure_sentence_end(t));
+        parts.push(format!("**Trade-offs:** {}", ensure_sentence_end(t)));
     }
-    parts.join(" ")
+    parts.join("\n\n")
+}
+
+fn insert_dated_subsection_in_order(
+    markdown: &str,
+    section_query: &str,
+    entry_date: &str,
+    entry_block: &str,
+    updated_date: &str,
+    path: &Path,
+) -> Result<String> {
+    let normalized = markdown.replace("\r\n", "\n");
+    let extracted = extract_section(&normalized, section_query, path)?;
+    let lines: Vec<String> = normalized.lines().map(ToOwned::to_owned).collect();
+
+    let heading_idx = extracted.start_line - 1;
+    let body_slice = &lines[heading_idx + 1..extracted.end_line];
+
+    let mut active_fence: Option<(char, usize)> = None;
+    let mut insert_pos: Option<usize> = None;
+
+    for (idx, line) in body_slice.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if let Some((fence_char, fence_len)) = active_fence {
+            let count = trimmed.chars().take_while(|&c| c == fence_char).count();
+            if count >= fence_len && trimmed[count..].trim().is_empty() {
+                active_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            let count = trimmed.chars().take_while(|&c| c == '`').count();
+            active_fence = Some(('`', count));
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            let count = trimmed.chars().take_while(|&c| c == '~').count();
+            active_fence = Some(('~', count));
+            continue;
+        }
+
+        if let Some(sub_date) = parse_dated_h3_prefix(trimmed)
+            && sub_date > entry_date
+        {
+            insert_pos = Some(idx);
+            break;
+        }
+    }
+
+    let Some(pos) = insert_pos else {
+        let (appended, _) =
+            append_section_body(&normalized, section_query, entry_block, updated_date, path)?;
+        return Ok(appended);
+    };
+
+    let mut before: Vec<String> = body_slice[..pos].to_vec();
+    while before.last().is_some_and(|l| l.trim().is_empty()) {
+        before.pop();
+    }
+
+    let entry_lines: Vec<String> = entry_block
+        .trim_matches('\n')
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect();
+    let after: Vec<String> = body_slice[pos..].to_vec();
+
+    let mut rebuilt = Vec::with_capacity(lines.len() + entry_lines.len() + 3);
+    rebuilt.extend_from_slice(&lines[..=heading_idx]);
+    rebuilt.extend(before);
+    rebuilt.push(String::new());
+    rebuilt.extend(entry_lines);
+    rebuilt.push(String::new());
+    rebuilt.extend(after);
+    rebuilt.extend_from_slice(&lines[extracted.end_line..]);
+
+    let mut out = rebuilt.join("\n");
+    out.push('\n');
+    Ok(update_frontmatter_field(&out, "updated", updated_date))
+}
+
+fn parse_dated_h3_prefix(trimmed_line: &str) -> Option<&str> {
+    let rest = trimmed_line.strip_prefix("### ")?;
+    let (candidate, _) = rest.split_once(" | ")?;
+    let date = candidate.trim();
+    if date.len() == 10 && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok() {
+        Some(date)
+    } else {
+        None
+    }
 }
 
 fn ensure_sentence_end(text: &str) -> String {

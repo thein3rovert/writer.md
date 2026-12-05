@@ -74,6 +74,8 @@ pub struct LintConfig {
     pub require_examples: Severity,
     pub diagram_context: Severity,
     pub bullet_hygiene: Severity,
+    #[serde(alias = "angle_placeholders")]
+    pub raw_angle_placeholders: Severity,
     pub paragraph_length: Severity,
     pub section_length: Severity,
 
@@ -101,6 +103,7 @@ impl Default for LintConfig {
             require_examples: Severity::Error,
             diagram_context: Severity::Error,
             bullet_hygiene: Severity::Error,
+            raw_angle_placeholders: Severity::Error,
             paragraph_length: Severity::Warn,
             section_length: Severity::Warn,
             approved_callouts: vec![
@@ -143,6 +146,8 @@ pub struct LintRuleOverrides {
     pub require_examples: Option<Severity>,
     pub diagram_context: Option<Severity>,
     pub bullet_hygiene: Option<Severity>,
+    #[serde(alias = "angle_placeholders")]
+    pub raw_angle_placeholders: Option<Severity>,
     pub paragraph_length: Option<Severity>,
     pub section_length: Option<Severity>,
 
@@ -186,6 +191,9 @@ impl LintConfig {
         }
         if let Some(v) = overrides.bullet_hygiene {
             self.bullet_hygiene = v;
+        }
+        if let Some(v) = overrides.raw_angle_placeholders {
+            self.raw_angle_placeholders = v;
         }
         if let Some(v) = overrides.paragraph_length {
             self.paragraph_length = v;
@@ -280,11 +288,15 @@ impl LintReport {
 
 #[derive(Debug, Clone)]
 enum SectionBlock {
-    SubHeading,
+    SubHeading {
+        heading: String,
+        line: usize,
+    },
     Paragraph {
         text: String,
         raw_text_for_sentences: String,
         starts_with_bold_label: Option<String>,
+        is_structured_label: bool,
         line: usize,
     },
     BlockQuote {
@@ -315,6 +327,7 @@ struct ActiveList {
     start_line: usize,
     depth: usize,
     item_count: usize,
+    task_item_count: usize,
     section_category: String,
 }
 
@@ -397,7 +410,10 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
                     } else if level >= 3
                         && let Some(sec) = sections.last_mut()
                     {
-                        sec.blocks.push(SectionBlock::SubHeading);
+                        sec.blocks.push(SectionBlock::SubHeading {
+                            heading: text,
+                            line: h_line,
+                        });
                     }
                 }
             }
@@ -539,12 +555,16 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
                     start_line: line,
                     depth,
                     item_count: 0,
+                    task_item_count: 0,
                     section_category: cat,
                 });
             }
             Event::End(TagEnd::List(_)) => {
                 if let Some(finished) = list_stack.pop() {
-                    if !is_bullet_cap_exempt(&finished.section_category)
+                    let is_task_checklist =
+                        finished.task_item_count > 0 && finished.task_item_count == finished.item_count;
+                    if !is_task_checklist
+                        && !is_bullet_cap_exempt(&finished.section_category)
                         && finished.item_count > config.max_bullets_per_list
                     {
                         push_diag(
@@ -590,6 +610,9 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
             Event::TaskListMarker(_) => {
                 if let Some(item) = item_stack.last_mut() {
                     item.is_task_item = true;
+                }
+                if let Some(list) = list_stack.last_mut() {
+                    list.task_item_count += 1;
                 }
             }
             Event::End(TagEnd::Item) => {
@@ -642,11 +665,13 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
                         &para_leading_strong,
                         &para_text,
                     );
+                    let is_structured_label = is_structured_label_paragraph(&para_leading_strong);
                     if let Some(sec) = sections.last_mut() {
                         sec.blocks.push(SectionBlock::Paragraph {
                             text: para_text.trim().to_string(),
                             raw_text_for_sentences: para_sentence_text.trim().to_string(),
                             starts_with_bold_label,
+                            is_structured_label,
                             line: para_line,
                         });
                     }
@@ -766,6 +791,9 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
     for sec in &sections {
         check_section_rules(file, sec, config, &mut diagnostics);
     }
+
+    // Raw angle-bracket placeholder check outside fenced code blocks and inline code spans
+    check_raw_angle_placeholders(file, body_slice, line_offset, config, &mut diagnostics);
 
     diagnostics.sort_by(|a, b| a.line.cmp(&b.line).then_with(|| a.rule.cmp(&b.rule)));
 
@@ -979,7 +1007,7 @@ fn check_section_rules(
                 } if !skipped_lead_quote => {
                     skipped_lead_quote = true;
                 }
-                SectionBlock::Paragraph { .. } | SectionBlock::SubHeading => break,
+                SectionBlock::Paragraph { .. } | SectionBlock::SubHeading { .. } => break,
                 SectionBlock::List { line, .. } => {
                     push_diag(
                         diagnostics,
@@ -1044,17 +1072,54 @@ fn check_section_rules(
     }
 
     // Rule 7 (diagram-context), Rule 4 (bold callout hacks), Rule 9 (paragraph-length), Rule 10 (section-length)
-    let mut section_words: usize = 0;
+    let has_subheadings = sec
+        .blocks
+        .iter()
+        .any(|b| matches!(b, SectionBlock::SubHeading { .. }));
+    let mut chunk_words: usize = 0;
+    let mut current_subheading: Option<(&str, usize)> = None;
+
+    let flush_word_budget = |chunk_words: usize,
+                             current_subheading: Option<(&str, usize)>,
+                             diagnostics: &mut Vec<Diagnostic>| {
+        if chunk_words > config.max_section_words {
+            let (diag_line, label) = match current_subheading {
+                Some((sub_heading, sub_line)) => (sub_line, format!("### {sub_heading}")),
+                None => (sec.line, format!("## {}", sec.heading)),
+            };
+            push_diag(
+                diagnostics,
+                file,
+                diag_line,
+                "section-length",
+                config.section_length,
+                format!(
+                    "Section `{label}` has {chunk_words} words (max {} recommended).",
+                    config.max_section_words
+                ),
+                "Tighten prose, remove repetition, or split long technical walkthroughs into focused subsections."
+                    .to_string(),
+            );
+        }
+    };
 
     for (idx, block) in sec.blocks.iter().enumerate() {
         match block {
+            SectionBlock::SubHeading { heading, line } => {
+                if has_subheadings {
+                    flush_word_budget(chunk_words, current_subheading, diagnostics);
+                    chunk_words = 0;
+                    current_subheading = Some((heading.as_str(), *line));
+                }
+            }
             SectionBlock::Paragraph {
                 text,
                 raw_text_for_sentences,
                 starts_with_bold_label,
+                is_structured_label,
                 line,
             } => {
-                section_words += count_words(text);
+                chunk_words += count_words(text);
 
                 if let Some(label) = starts_with_bold_label {
                     let lower = label.to_ascii_lowercase();
@@ -1071,10 +1136,9 @@ fn check_section_rules(
                     );
                 } else {
                     let sentences = count_sentences(raw_text_for_sentences);
-                    if sentences > 0
-                        && (sentences < config.min_paragraph_sentences
-                            || sentences > config.max_paragraph_sentences)
-                    {
+                    let too_short = !*is_structured_label && sentences < config.min_paragraph_sentences;
+                    let too_long = sentences > config.max_paragraph_sentences;
+                    if sentences > 0 && (too_short || too_long) {
                         push_diag(
                             diagnostics,
                             file,
@@ -1094,10 +1158,10 @@ fn check_section_rules(
                 }
             }
             SectionBlock::BlockQuote { word_count, .. } => {
-                section_words += word_count;
+                chunk_words += word_count;
             }
             SectionBlock::List { word_count, .. } => {
-                section_words += word_count;
+                chunk_words += word_count;
             }
             SectionBlock::CodeBlock { language, line } => {
                 if let Some(lang) = language
@@ -1126,25 +1190,11 @@ fn check_section_rules(
                     }
                 }
             }
-            SectionBlock::SubHeading | SectionBlock::CollapsibleDetails | SectionBlock::Other => {}
+            SectionBlock::CollapsibleDetails | SectionBlock::Other => {}
         }
     }
 
-    if section_words > config.max_section_words {
-        push_diag(
-            diagnostics,
-            file,
-            sec.line,
-            "section-length",
-            config.section_length,
-            format!(
-                "Section `## {}` has {section_words} words (max {} recommended).",
-                sec.heading, config.max_section_words
-            ),
-            "Tighten prose, remove repetition, or split long technical walkthroughs into focused subsections."
-                .to_string(),
-        );
-    }
+    flush_word_budget(chunk_words, current_subheading, diagnostics);
 }
 
 fn push_diag(
@@ -1201,7 +1251,198 @@ fn is_prose_first_exempt(category: &str) -> bool {
 }
 
 fn is_bullet_cap_exempt(category: &str) -> bool {
-    matches!(category, "features" | "related")
+    matches!(category, "features" | "related" | "questions")
+}
+
+fn is_structured_label_paragraph(leading_strong: &str) -> bool {
+    let trimmed = leading_strong.trim().trim_end_matches(':').trim();
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "context" | "decision" | "trade-offs" | "tradeoffs" | "rationale" | "outcome"
+    )
+}
+
+fn check_raw_angle_placeholders(
+    file: &str,
+    body_slice: &str,
+    line_offset: usize,
+    config: &LintConfig,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if config.raw_angle_placeholders == Severity::Off {
+        return;
+    }
+
+    let mut active_fence: Option<(char, usize)> = None;
+
+    for (idx, raw_line) in body_slice.lines().enumerate() {
+        let line_num = line_offset + idx + 1;
+
+        // Strip leading blockquote markers (`>`) and whitespace to detect fences even inside callouts
+        let mut stripped = raw_line.trim_start();
+        while let Some(rest) = stripped.strip_prefix('>') {
+            stripped = rest.trim_start();
+        }
+
+        if let Some((fence_char, fence_len)) = active_fence {
+            let count = stripped.chars().take_while(|&c| c == fence_char).count();
+            if count >= fence_len && stripped[count..].trim().is_empty() {
+                active_fence = None;
+            }
+            continue;
+        }
+
+        if stripped.starts_with("```") {
+            let count = stripped.chars().take_while(|&c| c == '`').count();
+            active_fence = Some(('`', count));
+            continue;
+        }
+        if stripped.starts_with("~~~") {
+            let count = stripped.chars().take_while(|&c| c == '~').count();
+            active_fence = Some(('~', count));
+            continue;
+        }
+
+        scan_line_for_angle_placeholders(file, raw_line, line_num, config, diagnostics);
+    }
+}
+
+fn scan_line_for_angle_placeholders(
+    file: &str,
+    line: &str,
+    line_num: usize,
+    config: &LintConfig,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        // Skip inline code spans (matching exact backtick run length)
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let tick_len = i - start;
+            let mut found_close = false;
+            while i < bytes.len() {
+                if bytes[i] == b'`' {
+                    let close_start = i;
+                    while i < bytes.len() && bytes[i] == b'`' {
+                        i += 1;
+                    }
+                    if i - close_start == tick_len {
+                        found_close = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !found_close {
+                break;
+            }
+            continue;
+        }
+
+        // Skip HTML comments `<!-- ... -->`
+        if bytes[i..].starts_with(b"<!--") {
+            if let Some(end_rel) = line[i + 4..].find("-->") {
+                i = i + 4 + end_rel + 3;
+                continue;
+            }
+            break;
+        }
+
+        if bytes[i] == b'<'
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_alphabetic()
+        {
+            // Find matching `>` on the same line (stop if another `<` or backtick appears first)
+            let mut j = i + 1;
+            let mut found_gt = None;
+            while j < bytes.len() {
+                if bytes[j] == b'>' {
+                    found_gt = Some(j);
+                    break;
+                }
+                if bytes[j] == b'<' || bytes[j] == b'`' {
+                    break;
+                }
+                j += 1;
+            }
+
+            if let Some(gt) = found_gt {
+                let inner = &line[i + 1..gt];
+                if !is_allowed_angle_token(inner) {
+                    // Capture any immediately attached identifier prefix like `ztp-` for a helpful hint
+                    let mut prefix_start = i;
+                    while prefix_start > 0 {
+                        let b = bytes[prefix_start - 1];
+                        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'/' || b == b':' {
+                            prefix_start -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let token_with_prefix = &line[prefix_start..=gt];
+                    let raw_tag = &line[i..=gt];
+                    push_diag(
+                        diagnostics,
+                        file,
+                        line_num,
+                        "raw-angle-placeholders",
+                        config.raw_angle_placeholders,
+                        format!(
+                            "Bare angle-bracket placeholder `{raw_tag}` outside code can be parsed as an unclosed HTML tag."
+                        ),
+                        format!(
+                            "Wrap placeholders in backticks (e.g. `` `{token_with_prefix}` ``) so Markdown does not parse them as raw HTML."
+                        ),
+                    );
+                }
+                i = gt + 1;
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+}
+
+fn is_allowed_angle_token(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+
+    // Standard Markdown autolinks (`<https://...>`, `<mailto:...>`, `<user@example.com>`)
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("ssh://")
+    {
+        return true;
+    }
+    if !trimmed.contains(char::is_whitespace)
+        && let Some((_, domain)) = trimmed.split_once('@')
+        && domain.contains('.')
+    {
+        return true;
+    }
+
+    // Safe Markdown HTML tags (`<details>`, `<summary>`, `<br>`, `<hr>`, `<kbd>`, `<sub>`, `<sup>`)
+    let tag_name = lower
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .next()
+        .unwrap_or("");
+    matches!(
+        tag_name,
+        "details" | "summary" | "br" | "hr" | "kbd" | "sub" | "sup"
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1799,5 +2040,157 @@ my-cli run --verbose
                 .iter()
                 .any(|d| d.rule == "require-examples")
         );
+    }
+
+    #[test]
+    fn counts_section_length_per_h3_entry_and_exempts_question_checklists_and_flags_raw_angle_placeholders() {
+        // 1. Multiple H3 entries totaling > 400 words pass when each entry stays under 400 words
+        let medium_body = "word ".repeat(180);
+        let many_decisions = format!(
+            "\
+---
+title: Demo — Decisions
+type: decisions
+project: demo
+status: in-progress
+created: 2026-12-05
+updated: 2026-12-05
+tags:
+  - demo
+---
+
+# Demo — Decisions
+
+## Questions | Open Questions
+
+- [ ] Question one?
+- [ ] Question two?
+- [ ] Question three?
+- [ ] Question four?
+- [ ] Question five?
+- [ ] Question six?
+- [ ] Question seven?
+- [ ] Question eight?
+
+## Decisions | Recorded Choices
+
+### 2026-12-01 | Decision One
+
+**Context:** {medium_body}done.
+
+**Decision:** Keep each entry concise.
+
+### 2026-12-02 | Decision Two
+
+**Context:** {medium_body}done.
+
+**Decision:** Count words per H3 entry.
+
+### 2026-12-03 | Decision Three
+
+**Context:** {medium_body}done.
+
+**Decision:** Preserve full-section limits when no H3 exists.
+"
+        );
+        let ok_report = lint_markdown("03-decisions.md", &many_decisions, &LintConfig::default());
+        assert_eq!(
+            ok_report.diagnostics,
+            Vec::new(),
+            "Expected 0 diagnostics for 8 open questions + 3x180-word H3 entries"
+        );
+
+        // 2. A single H3 entry exceeding 400 words DOES trigger section-length on that H3 line
+        let huge_entry = "word ".repeat(420);
+        let oversized_h3 = format!(
+            "\
+---
+title: Demo — Decisions
+type: decisions
+project: demo
+status: in-progress
+created: 2026-12-05
+updated: 2026-12-05
+tags:
+  - demo
+---
+
+# Demo — Decisions
+
+## Questions | Open Questions
+
+- [ ] Tracked elsewhere.
+
+## Decisions | Recorded Choices
+
+### 2026-12-01 | Oversized Entry
+
+**Context:** {huge_entry}done.
+"
+        );
+        let huge_report = lint_markdown("03-decisions.md", &oversized_h3, &LintConfig::default());
+        assert!(
+            huge_report
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "section-length" && d.message.contains("### 2026-12-01 | Oversized Entry"))
+        );
+
+        // 3. Bare `<placeholder>` tokens outside code are flagged, while backticked, fenced,
+        // `<details><summary>`, HTML comments, and autolinks are allowed
+        let placeholder_doc = "\
+---
+title: Demo — Architecture
+type: architecture
+project: demo
+status: in-progress
+created: 2026-12-05
+updated: 2026-12-05
+tags:
+  - demo
+---
+
+# Demo — Architecture
+
+## Overview | System Shape
+
+The bootstrap hostname follows ztp-<lowercase serial> during onboarding. Backticked `ztp-<lowercase serial>` and <https://example.com> are safe, and x <= 6 is fine.
+
+<!-- internal note -->
+
+## Components | Core Modules
+
+Each switch reads `<device-id>` from DHCP options. See details below for a safe collapsible tag.
+
+<details>
+<summary>Safe HTML Example</summary>
+
+Inside details `<placeholder>` stays safe when backticked.
+
+</details>
+
+## Flow | End-to-End Execution
+
+Requests pass through a single pipeline. Fenced code blocks allow raw `<tag>` freely.
+
+```text
+hostname ztp-<lowercase serial>
+```
+
+## Boundaries | External Dependencies
+
+All configuration stays local to the vault. Avoid raw <port> placeholders in prose.
+";
+        let ph_report = lint_markdown("01-architecture.md", placeholder_doc, &LintConfig::default());
+        let ph_diags: Vec<&Diagnostic> = ph_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == "raw-angle-placeholders")
+            .collect();
+        assert_eq!(ph_diags.len(), 2, "unexpected diagnostics: {ph_diags:?}");
+        assert!(ph_diags[0].message.contains("<lowercase serial>"));
+        assert!(ph_diags[0].hint.contains("`ztp-<lowercase serial>`"));
+        assert!(ph_diags[1].message.contains("<port>"));
+        assert!(ph_diags[1].hint.contains("`<port>`"));
     }
 }
