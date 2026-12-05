@@ -3,6 +3,9 @@ use crate::config::{
     save_global_config,
 };
 use crate::error::{Result, WriterError};
+use crate::reader::{
+    active_rules, list_feature_files, list_projects, outline_note, read_project_status, view_note,
+};
 use crate::scaffold::{create_feature, create_fix, init_project, resolve_date};
 use crate::schema::DocStatus;
 use clap::{Parser, Subcommand};
@@ -29,6 +32,10 @@ pub struct Cli {
     /// Emit machine-readable JSON output
     #[arg(long, global = true)]
     pub json: bool,
+
+    /// Emit compact plain-text output (agent-friendly)
+    #[arg(long, global = true)]
+    pub plain: bool,
 
     #[command(subcommand)]
     pub command: Commands,
@@ -58,15 +65,37 @@ pub enum Commands {
         #[arg(long)]
         date: Option<String>,
     },
-    /// Show project status, feature statuses, and open questions
+    /// Show project status, feature statuses, and unresolved open questions
     Status,
-    /// List projects, features, or notes
-    List,
-    /// View a note or specific section
-    View,
-    /// Show heading outline and line ranges for a note
-    Outline,
-    /// Print active writing rules and prose guidance for agents
+    /// List projects, features, fixes, or notes
+    List {
+        /// List all projects in the Obsidian vault projects root
+        #[arg(long)]
+        projects: bool,
+
+        /// List only features in the active project
+        #[arg(long)]
+        features: bool,
+
+        /// List only fix notes in the active project
+        #[arg(long)]
+        fixes: bool,
+    },
+    /// View a note or a single targeted heading section
+    View {
+        /// Note target (e.g. overview, architecture, feature:<slug>, feature:<slug>/implementation, fix:<slug>, or relative path)
+        target: String,
+
+        /// Print only a single heading section (full heading text or Category prefix)
+        #[arg(long)]
+        section: Option<String>,
+    },
+    /// Show heading hierarchy and line ranges for a note without printing body content
+    Outline {
+        /// Note target (shorthand or project-relative path)
+        target: String,
+    },
+    /// Print active writing rules, lint thresholds, prose guidance, and doc schemas for agents
     Rules,
     /// Manage feature folders and status lifecycle transitions
     Feature {
@@ -167,6 +196,27 @@ struct ConfigSetOutput {
     projects_dir: String,
 }
 
+#[derive(Debug, Serialize)]
+struct ProjectListOutput {
+    projects_root: PathBuf,
+    projects: Vec<crate::reader::ProjectIndexItem>,
+}
+
+#[derive(Debug, Serialize)]
+struct NoteListOutput {
+    project: String,
+    base_files: Vec<String>,
+    features: Vec<FeatureListEntry>,
+    fixes: Vec<crate::reader::FixSummary>,
+}
+
+#[derive(Debug, Serialize)]
+struct FeatureListEntry {
+    slug: String,
+    status: String,
+    files: Vec<String>,
+}
+
 pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Config { action } => {
@@ -186,17 +236,43 @@ pub fn run(cli: Cli) -> Result<()> {
             cli.project.as_deref(),
             cli.json,
         ),
+        Commands::Status => {
+            run_status(cli.config.as_deref(), cli.project.as_deref(), cli.json, cli.plain)
+        }
+        Commands::List {
+            projects,
+            features,
+            fixes,
+        } => run_list(
+            projects,
+            features,
+            fixes,
+            cli.config.as_deref(),
+            cli.project.as_deref(),
+            cli.json,
+            cli.plain,
+        ),
+        Commands::View { target, section } => run_view(
+            &target,
+            section.as_deref(),
+            cli.config.as_deref(),
+            cli.project.as_deref(),
+            cli.json,
+        ),
+        Commands::Outline { target } => run_outline(
+            &target,
+            cli.config.as_deref(),
+            cli.project.as_deref(),
+            cli.json,
+            cli.plain,
+        ),
+        Commands::Rules => run_rules(cli.json, cli.plain),
         Commands::Feature { action } => {
             run_feature(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
         }
         Commands::Fix { action } => {
             run_fix(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
         }
-        Commands::Status => Err(WriterError::NotImplemented { command: "status" }),
-        Commands::List => Err(WriterError::NotImplemented { command: "list" }),
-        Commands::View => Err(WriterError::NotImplemented { command: "view" }),
-        Commands::Outline => Err(WriterError::NotImplemented { command: "outline" }),
-        Commands::Rules => Err(WriterError::NotImplemented { command: "rules" }),
         Commands::Write => Err(WriterError::NotImplemented { command: "write" }),
         Commands::Section => Err(WriterError::NotImplemented { command: "section" }),
         Commands::Check => Err(WriterError::NotImplemented { command: "check" }),
@@ -319,13 +395,335 @@ fn run_init(
     if as_json {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
     } else {
-        println!("Initialized project '{}' at {}", result.project, result.project_dir.display());
+        println!(
+            "Initialized project '{}' at {}",
+            result.project,
+            result.project_dir.display()
+        );
         for file in &result.created_files {
             println!("  created: {}", file.display());
         }
         if let Some(repo_cfg) = &result.repo_config_path {
             println!("  linked:  {}", repo_cfg.display());
         }
+    }
+    Ok(())
+}
+
+fn run_status(
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+    plain: bool,
+) -> Result<()> {
+    let cwd = current_dir()?;
+    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let (project_slug, project_dir) = ctx.require_project()?;
+    let status = read_project_status(project_dir, project_slug)?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&status).unwrap());
+        return Ok(());
+    }
+
+    if plain {
+        println!("project: {}", status.project);
+        println!("status: {}", status.status);
+        if let Some(updated) = &status.updated {
+            println!("updated: {updated}");
+        }
+        println!("features: {}", status.features.len());
+        for f in &status.features {
+            println!(
+                "  feature {} [{}] open_questions={}",
+                f.slug, f.status, f.open_questions
+            );
+        }
+        println!("fixes: {}", status.fixes.len());
+        println!("open_questions: {}", status.open_questions.len());
+        for q in &status.open_questions {
+            println!("  question {}:L{} {}", q.source, q.line, q.text);
+        }
+        return Ok(());
+    }
+
+    println!(
+        "Project: {} ({})",
+        status.project, status.status
+    );
+    if let Some(updated) = &status.updated {
+        println!("Updated: {updated}");
+    }
+    println!("Path:    {}", status.project_dir.display());
+    println!("\nFeatures ({}):", status.features.len());
+    if status.features.is_empty() {
+        println!("  (none)");
+    } else {
+        for f in &status.features {
+            let q_note = if f.open_questions > 0 {
+                format!(" ({} open question(s))", f.open_questions)
+            } else {
+                String::new()
+            };
+            println!("  - {} [{}]{}", f.slug, f.status, q_note);
+        }
+    }
+    println!("\nFixes ({}):", status.fixes.len());
+    if status.fixes.is_empty() {
+        println!("  (none)");
+    } else {
+        for fx in &status.fixes {
+            println!("  - {} [{}]", fx.file, fx.status);
+        }
+    }
+    println!("\nOpen Questions ({}):", status.open_questions.len());
+    if status.open_questions.is_empty() {
+        println!("  (none)");
+    } else {
+        for q in &status.open_questions {
+            println!("  - [{}:L{}] {}", q.source, q.line, q.text);
+        }
+    }
+
+    Ok(())
+}
+
+fn run_list(
+    only_projects: bool,
+    only_features: bool,
+    only_fixes: bool,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+    plain: bool,
+) -> Result<()> {
+    let cwd = current_dir()?;
+    let ctx = resolve_context(config_override, project_override, &cwd)?;
+
+    if only_projects || ctx.project.is_none() {
+        let projects = list_projects(&ctx.projects_root)?;
+        if as_json {
+            let payload = ProjectListOutput {
+                projects_root: ctx.projects_root,
+                projects,
+            };
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+            return Ok(());
+        }
+        if projects.is_empty() {
+            println!("No projects found under {}", ctx.projects_root.display());
+            return Ok(());
+        }
+        for p in projects {
+            if plain {
+                println!(
+                    "{}\t{}\tfeatures={}\tfixes={}",
+                    p.slug, p.status, p.feature_count, p.fix_count
+                );
+            } else {
+                println!(
+                    "- {} [{}] ({} feature(s), {} fix(es))",
+                    p.slug, p.status, p.feature_count, p.fix_count
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    let (project_slug, project_dir) = ctx.require_project()?;
+    let status = read_project_status(project_dir, project_slug)?;
+
+    let show_base = !only_features && !only_fixes;
+    let show_features = !only_fixes || only_features;
+    let show_fixes = !only_features || only_fixes;
+
+    let feature_entries: Vec<FeatureListEntry> = if show_features {
+        status
+            .features
+            .iter()
+            .map(|f| FeatureListEntry {
+                slug: f.slug.clone(),
+                status: f.status.clone(),
+                files: list_feature_files(project_dir, &f.slug),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let fix_entries = if show_fixes { status.fixes } else { Vec::new() };
+    let base_entries = if show_base {
+        status.base_files
+    } else {
+        Vec::new()
+    };
+
+    if as_json {
+        let payload = NoteListOutput {
+            project: status.project,
+            base_files: base_entries,
+            features: feature_entries,
+            fixes: fix_entries,
+        };
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return Ok(());
+    }
+
+    if plain {
+        for f in &base_entries {
+            println!("base\t{f}");
+        }
+        for feat in &feature_entries {
+            println!("feature\t{}\t{}", feat.slug, feat.status);
+            for file in &feat.files {
+                println!("note\t{file}");
+            }
+        }
+        for fx in &fix_entries {
+            println!("fix\t{}\t{}", fx.file, fx.status);
+        }
+        return Ok(());
+    }
+
+    println!("Project: {}", status.project);
+    if show_base {
+        println!("\nBase Notes:");
+        for f in &base_entries {
+            println!("  - {f}");
+        }
+    }
+    if show_features {
+        println!("\nFeatures:");
+        if feature_entries.is_empty() {
+            println!("  (none)");
+        } else {
+            for feat in &feature_entries {
+                println!("  - {} [{}]", feat.slug, feat.status);
+                for file in &feat.files {
+                    println!("      {file}");
+                }
+            }
+        }
+    }
+    if show_fixes {
+        println!("\nFixes:");
+        if fix_entries.is_empty() {
+            println!("  (none)");
+        } else {
+            for fx in &fix_entries {
+                println!("  - {} [{}]", fx.file, fx.status);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn run_view(
+    target: &str,
+    section: Option<&str>,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    let cwd = current_dir()?;
+    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let (_, project_dir) = ctx.require_project()?;
+    let note = view_note(project_dir, target, section)?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&note).unwrap());
+    } else {
+        print!("{}", note.content);
+    }
+    Ok(())
+}
+
+fn run_outline(
+    target: &str,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+    plain: bool,
+) -> Result<()> {
+    let cwd = current_dir()?;
+    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let (_, project_dir) = ctx.require_project()?;
+    let outline = outline_note(project_dir, target)?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&outline).unwrap());
+        return Ok(());
+    }
+
+    if plain {
+        println!("path: {}", outline.relative_path);
+        if let Some(t) = &outline.frontmatter.doc_type {
+            println!("type: {t}");
+        }
+        if let Some(s) = &outline.frontmatter.status {
+            println!("status: {s}");
+        }
+        for h in &outline.headings {
+            println!("H{}\tL{}-L{}\t{}", h.level, h.start_line, h.end_line, h.text);
+        }
+        return Ok(());
+    }
+
+    println!(
+        "{} (type: {}, status: {})",
+        outline.relative_path,
+        outline.frontmatter.doc_type.as_deref().unwrap_or("unknown"),
+        outline.frontmatter.status.as_deref().unwrap_or("unknown"),
+    );
+    for h in &outline.headings {
+        let indent = "  ".repeat(h.level.saturating_sub(1) as usize);
+        println!(
+            "{indent}{} {} [L{}-L{}]",
+            "#".repeat(h.level as usize),
+            h.text,
+            h.start_line,
+            h.end_line
+        );
+    }
+    Ok(())
+}
+
+fn run_rules(as_json: bool, plain: bool) -> Result<()> {
+    let rules = active_rules();
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&rules).unwrap());
+        return Ok(());
+    }
+
+    if plain {
+        println!("[LINT_RULES]");
+        for r in &rules.lint_rules {
+            println!("{}\t{}\t{}\t{}", r.id, r.severity, r.threshold, r.description);
+        }
+        println!("[PROSE_GUIDANCE]");
+        for g in &rules.prose_guidance {
+            println!("- {g}");
+        }
+        println!("[DOC_SCHEMAS]");
+        for s in &rules.doc_schemas {
+            println!("{}\t{}", s.doc_type, s.required_sections.join(" -> "));
+        }
+        return Ok(());
+    }
+
+    println!("writer.md Active Writing Contract");
+    println!("\nHard AST Lint Rules:");
+    for r in &rules.lint_rules {
+        println!("  [{}] {} — {} ({})", r.severity, r.id, r.threshold, r.description);
+    }
+    println!("\nProse Guidance:");
+    for g in &rules.prose_guidance {
+        println!("  - {g}");
+    }
+    println!("\nRequired H2 Sections by Doc Type:");
+    for s in &rules.doc_schemas {
+        println!("  - {}: {}", s.doc_type, s.required_sections.join(" -> "));
     }
     Ok(())
 }
@@ -363,7 +761,11 @@ fn run_feature(
                 for file in &result.created_files {
                     println!("  created: {}", file.display());
                 }
-                println!("  linked:  {} -> {}", result.overview_updated.display(), result.wikilink);
+                println!(
+                    "  linked:  {} -> {}",
+                    result.overview_updated.display(),
+                    result.wikilink
+                );
             }
             Ok(())
         }

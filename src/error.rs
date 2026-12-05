@@ -41,6 +41,9 @@ pub enum WriterError {
         reason: String,
     },
 
+    #[error("Invalid target '{target}': {reason}")]
+    InvalidTarget { target: String, reason: String },
+
     #[error("Invalid date '{value}': expected YYYY-MM-DD format.")]
     InvalidDate { value: String },
 
@@ -57,11 +60,21 @@ pub enum WriterError {
     )]
     ProjectNotFound { project: String, path: PathBuf },
 
+    #[error("Note '{target}' not found at {path}.")]
+    NoteNotFound { target: String, path: PathBuf },
+
     #[error("{kind} already exists at {path}; refusing to overwrite existing files.")]
     AlreadyExists { kind: &'static str, path: PathBuf },
 
     #[error("Expected section `## {section}` was not found in {path}.")]
     MissingSection { section: String, path: PathBuf },
+
+    #[error("Section query '{query}' matched multiple headings in {path}: {matches}. Use the full heading text.")]
+    AmbiguousSection {
+        query: String,
+        path: PathBuf,
+        matches: String,
+    },
 
     #[error("Command `{command}` is planned for an upcoming task and is not implemented yet.")]
     NotImplemented { command: &'static str },
@@ -78,12 +91,15 @@ impl WriterError {
             Self::InvalidConfig { .. } => "INVALID_CONFIG",
             Self::InvalidProjectSlug { .. } => "INVALID_PROJECT_SLUG",
             Self::InvalidSlug { .. } => "INVALID_SLUG",
+            Self::InvalidTarget { .. } => "INVALID_TARGET",
             Self::InvalidDate { .. } => "INVALID_DATE",
             Self::InvalidStatus { .. } => "INVALID_STATUS",
             Self::ProjectNotResolved => "PROJECT_NOT_RESOLVED",
             Self::ProjectNotFound { .. } => "PROJECT_NOT_FOUND",
+            Self::NoteNotFound { .. } => "NOTE_NOT_FOUND",
             Self::AlreadyExists { .. } => "ALREADY_EXISTS",
             Self::MissingSection { .. } => "MISSING_SECTION",
+            Self::AmbiguousSection { .. } => "AMBIGUOUS_SECTION",
             Self::NotImplemented { .. } => "NOT_IMPLEMENTED",
         }
     }
