@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#27272a"/>
+      <stop offset="100%" stop-color="#111114"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="64" y1="56" x2="196" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle container -->
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#bg)" stroke="#3f3f46" stroke-width="4"/>
+
+  <!-- Subtle Markdown page outline -->
+  <rect x="54" y="48" width="124" height="160" rx="16" fill="#18181b" stroke="#52525b" stroke-width="5"/>
+
+  <!-- Heading bar (Category | Title motif) -->
+  <rect x="74" y="74" width="34" height="10" rx="5" fill="url(#accent)"/>
+  <rect x="116" y="72" width="4" height="14" rx="2" fill="#71717a"/>
+  <rect x="128" y="74" width="32" height="10" rx="5" fill="#e4e4e7"/>
+
+  <!-- Prose lines -->
+  <rect x="74" y="104" width="84" height="8" rx="4" fill="#a1a1aa"/>
+  <rect x="74" y="122" width="68" height="8" rx="4" fill="#71717a"/>
+  <rect x="74" y="140" width="76" height="8" rx="4" fill="#71717a"/>
+
+  <!-- Callout accent bar at bottom of page -->
+  <rect x="74" y="164" width="5" height="22" rx="2.5" fill="url(#accent)"/>
+  <rect x="88" y="168" width="44" height="7" rx="3.5" fill="#a1a1aa"/>
+  <rect x="88" y="180" width="30" height="6" rx="3" fill="#52525b"/>
+
+  <!-- Lint-verified badge with precision check -->
+  <circle cx="182" cy="176" r="36" fill="#18181b" stroke="url(#accent)" stroke-width="6"/>
+  <path d="M167 176.5L177.5 187L198 165.5" stroke="#fbbf24" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
