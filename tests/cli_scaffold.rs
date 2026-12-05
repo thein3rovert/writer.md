@@ -267,3 +267,89 @@ fn init_adopt_scaffolds_existing_folder_preserving_existing_notes_and_blocking_b
         .failure()
         .stderr(predicate::str::contains("ALREADY_EXISTS"));
 }
+
+#[test]
+fn init_link_and_instructions_apply_manage_agents_md_cleanly_alongside_backlog() {
+    let tmp = TempDir::new().unwrap();
+    let (_vault, cfg) = setup_vault_and_config(&tmp);
+
+    // 1. Repo with an existing Backlog.md AGENTS.md -> init --link appends WRITER.MD block cleanly
+    let repo_with_backlog = tmp.path().join("repo-backlog");
+    fs::create_dir_all(&repo_with_backlog).unwrap();
+    let existing_agents = repo_with_backlog.join("AGENTS.md");
+    fs::write(
+        &existing_agents,
+        "<!-- BACKLOG.MD GUIDELINES START -->\n## Backlog.md Workflow\nUse backlog for tasks.\n<!-- BACKLOG.MD GUIDELINES END -->\n",
+    )
+    .unwrap();
+
+    writer_cmd()
+        .current_dir(&repo_with_backlog)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["init", "alpha", "--link", "--date", "2026-12-05"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Linked: .writer.toml\n"))
+        .stdout(predicate::str::contains("Agents: AGENTS.md (appended)\n"));
+
+    let merged = fs::read_to_string(&existing_agents).unwrap();
+    assert!(merged.contains("<!-- BACKLOG.MD GUIDELINES START -->"));
+    assert!(merged.contains("<!-- BACKLOG.MD GUIDELINES END -->"));
+    assert!(merged.contains("<!-- WRITER.MD GUIDELINES START -->"));
+    assert!(merged.contains("<!-- WRITER.MD GUIDELINES END -->"));
+    assert!(merged.contains("do not use `backlog.md`'s document section"));
+
+    // 2. Running `writer instructions --apply` updates the fenced block idempotently without duplicating
+    writer_cmd()
+        .current_dir(&repo_with_backlog)
+        .args(["instructions", "--apply"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Updated agent instructions in AGENTS.md (updated)",
+        ));
+
+    let after_reapply = fs::read_to_string(&existing_agents).unwrap();
+    assert_eq!(
+        after_reapply
+            .matches("<!-- WRITER.MD GUIDELINES START -->")
+            .count(),
+        1
+    );
+    assert!(after_reapply.contains("<!-- BACKLOG.MD GUIDELINES START -->"));
+
+    // 3. `--no-agents` opts out of creating AGENTS.md during `init --link`
+    let repo_opt_out = tmp.path().join("repo-opt-out");
+    fs::create_dir_all(&repo_opt_out).unwrap();
+    writer_cmd()
+        .current_dir(&repo_opt_out)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "init",
+            "beta",
+            "--link",
+            "--no-agents",
+            "--date",
+            "2026-12-05",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Agents:").not());
+    assert!(!repo_opt_out.join("AGENTS.md").exists());
+    assert!(repo_opt_out.join(".writer.toml").is_file());
+
+    // 4. `writer instructions --apply --file CUSTOM.md` creates a custom file
+    writer_cmd()
+        .current_dir(&repo_opt_out)
+        .args(["instructions", "--apply", "--file", "CUSTOM.md"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Updated agent instructions in CUSTOM.md (created)",
+        ));
+    assert!(
+        fs::read_to_string(repo_opt_out.join("CUSTOM.md"))
+            .unwrap()
+            .contains("<!-- WRITER.MD GUIDELINES START -->")
+    );
+}

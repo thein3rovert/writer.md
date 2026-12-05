@@ -458,31 +458,39 @@ pub fn active_rules(cfg: &LintConfig) -> RulesDocument {
     }
 }
 
+pub const WRITER_GUIDELINES_START: &str = "<!-- WRITER.MD GUIDELINES START -->";
+pub const WRITER_GUIDELINES_END: &str = "<!-- WRITER.MD GUIDELINES END -->";
+
 pub fn agent_instructions() -> &'static str {
-    "\
-<!-- WRITER.MD GUIDELINES START -->
-## Project Documentation (`writer` CLI)
-
-This repository manages its Markdown knowledge base documentation through the `writer` CLI (`writer.md`), compatible with Obsidian, VS Code, Logseq, Foam, GitHub, MkDocs, and any Markdown tool. Do not edit knowledge base documentation files directly; use `writer` commands so structure, frontmatter, links, and writing standards stay enforced.
-
-### Orient Before Writing
-- `writer status --plain` — check project status, active features, and unresolved open questions.
-- `writer outline <target> --plain` — inspect headings and line ranges before reading or editing.
-- `writer view <target> --section <Category>` — read only the section you need.
-- `writer rules --plain` — inspect active AST lint rules, thresholds, and prose guidance.
-
-### Update Lifecycle
-- **Start a feature:** `writer feature new <slug> --title \"<Title>\"`
-- **Edit narrative docs safely:** prefer `writer section set <target> --section <Category>` or `writer section append` over full-file `writer write` so existing context is preserved.
-- **Log progress & decisions:** use `writer update add <feature>`, `writer decision add`, and `writer question add|resolve` (with `--promote-decision` when an answer becomes a durable choice).
-- **Document non-trivial fixes:** `writer fix new <slug> --feature <feature>`
-- **Finish a feature:** resolve all feature open questions, then run `writer feature finish <slug> --summary \"<what shipped>\"` (add `--arch-changed` if `01-architecture.md` needs review).
-
-### Writing Standards & Lint Recovery
-- Every `##` and `###` heading must follow `Category | Clear Title`.
-- Open narrative sections with prose (2–5 sentences following Context -> Explanation -> Outcome), not bullet lists.
-- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block, collapsible `> [!example]- <Title>` callout, or `<details><summary>...</summary></details>` block; add prose next to diagrams; use structured callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]-`) instead of `**Warning:**`.
-- If a command exits with `LINT_FAILED`, no file was modified—fix every reported line/rule using its `hint` and retry, or run `writer check` to verify the whole project.
-<!-- WRITER.MD GUIDELINES END -->
-"
+    concat!(
+        "<!-- WRITER.MD GUIDELINES START -->\n",
+        "<!-- writer.md-instructions-version: ",
+        env!("CARGO_PKG_VERSION"),
+        " -->\n",
+        "<CRITICAL_INSTRUCTION>\n\n",
+        "## Project Documentation (`writer` CLI)\n\n",
+        "This repository manages its Markdown knowledge base documentation through the `writer` CLI (`writer.md`), compatible with Obsidian, VS Code, Logseq, Foam, GitHub, MkDocs, and any Markdown tool.\n\n",
+        "**Always use the `writer` CLI to read, search, and update project, feature, architecture, decision, and fix documentation.**\n",
+        "- Do not edit knowledge base documentation files directly; use `writer` commands so structure, frontmatter, links, and writing standards stay enforced.\n",
+        "- If this repository also uses `backlog.md`, use `backlog` strictly for tasks and planning — **do not use `backlog.md`'s document section (`backlog doc` / `backlog/docs/`) for project documentation.** Always check existing docs and record updates via `writer`.\n\n",
+        "### Orient Before Writing\n",
+        "- `writer status --plain` — check project status, active features, and unresolved open questions.\n",
+        "- `writer list --plain` — list base docs, features, and fix notes.\n",
+        "- `writer outline <target> --plain` — inspect headings and line ranges before reading or editing.\n",
+        "- `writer view <target> --section <Category>` — read only the section you need.\n",
+        "- `writer rules --plain` — inspect active AST lint rules, thresholds, and prose guidance.\n\n",
+        "### Update Lifecycle\n",
+        "- **Start a feature:** `writer feature new <slug> --title \"<Title>\"`\n",
+        "- **Edit narrative docs safely:** prefer `writer section set <target> --section <Category>` or `writer section append` over full-file `writer write` so existing context is preserved.\n",
+        "- **Log progress & decisions:** use `writer update add <feature>`, `writer decision add`, and `writer question add|resolve` (with `--promote-decision` when an answer becomes a durable choice).\n",
+        "- **Document non-trivial fixes:** `writer fix new <slug> --feature <feature>`\n",
+        "- **Finish a feature:** resolve all feature open questions, then run `writer feature finish <slug> --summary \"<what shipped>\"` (add `--arch-changed` if `01-architecture.md` needs review).\n\n",
+        "### Writing Standards & Lint Recovery\n",
+        "- Every `##` and `###` heading must follow `Category | Clear Title`.\n",
+        "- Open narrative sections with prose (2–5 sentences following Context -> Explanation -> Outcome), not bullet lists.\n",
+        "- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block, collapsible `> [!example]- <Title>` callout, or `<details><summary>...</summary></details>` block; add prose next to diagrams; use structured callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]-`) instead of `**Warning:**`.\n",
+        "- If a command exits with `LINT_FAILED`, no file was modified—fix every reported line/rule using its `hint` and retry, or run `writer check` to verify the whole project.\n\n",
+        "</CRITICAL_INSTRUCTION>\n",
+        "<!-- WRITER.MD GUIDELINES END -->\n"
+    )
 }

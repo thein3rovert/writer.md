@@ -1,5 +1,6 @@
 use crate::config::{REPO_CONFIG_FILE, RepoConfig, validate_project_slug};
 use crate::error::{Result, WriterError};
+use crate::reader::{WRITER_GUIDELINES_END, WRITER_GUIDELINES_START, agent_instructions};
 use crate::schema::{
     DocStatus, FEATURE_IMPLEMENTATION_FILE, FEATURE_OVERVIEW_FILE, FEATURE_UPDATES_FILE,
     FEATURES_SECTION_HEADING, NO_FEATURES_PLACEHOLDER, PROJECT_ARCHITECTURE_FILE,
@@ -13,6 +14,32 @@ use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const AGENTS_FILE: &str = "AGENTS.md";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentsUpdateAction {
+    Created,
+    Appended,
+    Updated,
+}
+
+impl AgentsUpdateAction {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Appended => "appended",
+            Self::Updated => "updated",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentsUpdateResult {
+    pub path: PathBuf,
+    pub action: AgentsUpdateAction,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct InitProjectResult {
     pub project: String,
@@ -20,6 +47,8 @@ pub struct InitProjectResult {
     pub adopted: bool,
     pub created_files: Vec<PathBuf>,
     pub repo_config_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents_update: Option<AgentsUpdateResult>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,11 +118,71 @@ pub fn validate_slug(kind: &'static str, slug: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+pub fn apply_agents_guidelines(path: &Path) -> Result<AgentsUpdateResult> {
+    let block = agent_instructions();
+    let trimmed_block = block.trim_end_matches('\n');
+
+    let (new_content, action) = if path.exists() {
+        let existing = fs::read_to_string(path).map_err(|source| WriterError::IoRead {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let normalized = existing.replace("\r\n", "\n");
+        if let (Some(start), Some(end)) = (
+            normalized.find(WRITER_GUIDELINES_START),
+            normalized.find(WRITER_GUIDELINES_END),
+        ) && end >= start
+        {
+            let end_after = end + WRITER_GUIDELINES_END.len();
+            let before = &normalized[..start];
+            let after = &normalized[end_after..];
+            let mut rebuilt = String::with_capacity(before.len() + trimmed_block.len() + after.len() + 1);
+            rebuilt.push_str(before);
+            rebuilt.push_str(trimmed_block);
+            rebuilt.push_str(after);
+            if !rebuilt.ends_with('\n') {
+                rebuilt.push('\n');
+            }
+            (rebuilt, AgentsUpdateAction::Updated)
+        } else if normalized.trim().is_empty() {
+            (block.to_string(), AgentsUpdateAction::Created)
+        } else {
+            let trimmed_existing = normalized.trim_end_matches('\n');
+            (
+                format!("{trimmed_existing}\n\n{block}"),
+                AgentsUpdateAction::Appended,
+            )
+        }
+    } else {
+        (block.to_string(), AgentsUpdateAction::Created)
+    };
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| WriterError::IoWrite {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+
+    fs::write(path, new_content).map_err(|source| WriterError::IoWrite {
+        path: path.to_path_buf(),
+        source,
+    })?;
+
+    Ok(AgentsUpdateResult {
+        path: path.to_path_buf(),
+        action,
+    })
+}
+
 pub struct InitProjectOptions<'a> {
     pub projects_root: &'a Path,
     pub project_slug: &'a str,
     pub title_override: Option<&'a str>,
     pub link_repo: bool,
+    pub update_agents: bool,
     pub adopt: bool,
     pub cwd: &'a Path,
     pub date: &'a str,
@@ -198,12 +287,19 @@ pub fn init_project(opts: &InitProjectOptions<'_>) -> Result<InitProjectResult> 
         None
     };
 
+    let agents_update = if opts.link_repo && opts.update_agents {
+        Some(apply_agents_guidelines(&opts.cwd.join(AGENTS_FILE))?)
+    } else {
+        None
+    };
+
     Ok(InitProjectResult {
         project: slug.to_string(),
         project_dir,
         adopted: existed && opts.adopt,
         created_files,
         repo_config_path,
+        agents_update,
     })
 }
 
@@ -447,6 +543,7 @@ mod tests {
             project_slug: "my-app",
             title_override: None,
             link_repo: true,
+            update_agents: true,
             adopt: false,
             cwd: &repo_dir,
             date: "2026-12-05",
@@ -458,6 +555,11 @@ mod tests {
         assert!(init.project_dir.join(PROJECT_CHANGELOG_FILE).is_file());
         assert!(init.project_dir.join(PROJECT_DECISIONS_FILE).is_file());
         assert!(repo_dir.join(REPO_CONFIG_FILE).is_file());
+        assert!(repo_dir.join(AGENTS_FILE).is_file());
+        assert_eq!(
+            init.agents_update.as_ref().map(|a| a.action),
+            Some(AgentsUpdateAction::Created)
+        );
 
         // Duplicate init fails cleanly
         let dup_init = init_project(&InitProjectOptions {
@@ -465,6 +567,7 @@ mod tests {
             project_slug: "my-app",
             title_override: None,
             link_repo: false,
+            update_agents: false,
             adopt: false,
             cwd: &repo_dir,
             date: "2026-12-05",
@@ -524,5 +627,47 @@ mod tests {
         assert!(fix_text.contains("feature: auth-flow"));
         assert!(fix_text.contains("## Problem | What Broke"));
         assert!(fix_text.contains("## Prevention | Guardrails Added"));
+    }
+
+    #[test]
+    fn apply_agents_guidelines_creates_appends_and_updates_idempotently() {
+        let tmp = TempDir::new().unwrap();
+        let agents_path = tmp.path().join("AGENTS.md");
+
+        // 1. Existing file with Backlog.md block -> appends without losing Backlog content
+        let backlog_block = "\
+<!-- BACKLOG.MD GUIDELINES START -->
+## Backlog.md Workflow
+Use backlog for tasks.
+<!-- BACKLOG.MD GUIDELINES END -->
+";
+        fs::write(&agents_path, backlog_block).unwrap();
+
+        let appended = apply_agents_guidelines(&agents_path).unwrap();
+        assert_eq!(appended.action, AgentsUpdateAction::Appended);
+        let after_append = fs::read_to_string(&agents_path).unwrap();
+        assert!(after_append.contains("<!-- BACKLOG.MD GUIDELINES START -->"));
+        assert!(after_append.contains("<!-- WRITER.MD GUIDELINES START -->"));
+        assert!(after_append.contains("do not use `backlog.md`'s document section"));
+
+        // 2. Re-running updates in place without duplicating the fenced block
+        let updated = apply_agents_guidelines(&agents_path).unwrap();
+        assert_eq!(updated.action, AgentsUpdateAction::Updated);
+        let after_update = fs::read_to_string(&agents_path).unwrap();
+        assert_eq!(
+            after_update.matches(WRITER_GUIDELINES_START).count(),
+            1
+        );
+        assert!(after_update.contains("<!-- BACKLOG.MD GUIDELINES START -->"));
+
+        // 3. New file -> Created
+        let fresh_path = tmp.path().join("NEW_AGENTS.md");
+        let created = apply_agents_guidelines(&fresh_path).unwrap();
+        assert_eq!(created.action, AgentsUpdateAction::Created);
+        assert!(
+            fs::read_to_string(&fresh_path)
+                .unwrap()
+                .contains(WRITER_GUIDELINES_START)
+        );
     }
 }

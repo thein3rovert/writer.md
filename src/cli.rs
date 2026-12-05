@@ -16,7 +16,8 @@ use crate::reader::{
     read_project_status, view_note,
 };
 use crate::scaffold::{
-    InitProjectOptions, create_feature, create_fix, init_project, resolve_date,
+    AGENTS_FILE, InitProjectOptions, apply_agents_guidelines, create_feature, create_fix,
+    init_project, resolve_date,
 };
 use crate::schema::DocStatus;
 use clap::{Parser, Subcommand};
@@ -70,9 +71,13 @@ pub enum Commands {
         #[arg(long)]
         title: Option<String>,
 
-        /// Write a .writer.toml pointer file in the current repository
+        /// Write a .writer.toml pointer file in the current repository (also creates/updates AGENTS.md unless --no-agents is passed)
         #[arg(long)]
         link: bool,
+
+        /// Skip creating or updating AGENTS.md when using --link
+        #[arg(long)]
+        no_agents: bool,
 
         /// Adopt an existing project directory that does not yet contain standard base files
         #[arg(long)]
@@ -174,8 +179,16 @@ pub enum Commands {
         #[command(subcommand)]
         action: QuestionAction,
     },
-    /// Print a concise copy-ready agent workflow guide for AGENTS.md or skills
-    Instructions,
+    /// Print or apply the fenced agent workflow guide for AGENTS.md or skills
+    Instructions {
+        /// Create or idempotently update the fenced WRITER.MD GUIDELINES block in AGENTS.md
+        #[arg(long)]
+        apply: bool,
+
+        /// Target markdown file when --apply is used
+        #[arg(long, default_value = AGENTS_FILE)]
+        file: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -445,12 +458,14 @@ pub fn run(cli: Cli) -> Result<()> {
             slug,
             title,
             link,
+            no_agents,
             adopt,
             date,
         } => run_init(
             slug,
             title,
             link,
+            !no_agents,
             adopt,
             date,
             cli.config.as_deref(),
@@ -488,7 +503,7 @@ pub fn run(cli: Cli) -> Result<()> {
             cli.plain,
         ),
         Commands::Rules => run_rules(cli.config.as_deref(), cli.json, cli.plain),
-        Commands::Instructions => run_instructions(cli.json),
+        Commands::Instructions { apply, file } => run_instructions(apply, &file, cli.json),
         Commands::Feature { action } => {
             run_feature(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
         }
@@ -673,6 +688,7 @@ fn run_init(
     slug_arg: Option<String>,
     title: Option<String>,
     link: bool,
+    update_agents: bool,
     adopt: bool,
     date_override: Option<String>,
     config_override: Option<&Path>,
@@ -691,6 +707,7 @@ fn run_init(
         project_slug: &slug,
         title_override: title.as_deref(),
         link_repo: link,
+        update_agents,
         adopt,
         cwd: &cwd,
         date: &date,
@@ -719,6 +736,14 @@ fn run_init(
         }
         if result.repo_config_path.is_some() {
             println!("Linked: .writer.toml");
+        }
+        if let Some(agents) = &result.agents_update {
+            let file_name = agents
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(AGENTS_FILE);
+            println!("Agents: {file_name} ({})", agents.action.as_str());
         }
     }
     Ok(())
@@ -1046,7 +1071,26 @@ struct InstructionsOutput {
     instructions: &'static str,
 }
 
-fn run_instructions(as_json: bool) -> Result<()> {
+fn run_instructions(apply: bool, file: &Path, as_json: bool) -> Result<()> {
+    if apply {
+        let target = if file.is_absolute() {
+            file.to_path_buf()
+        } else {
+            current_dir()?.join(file)
+        };
+        let result = apply_agents_guidelines(&target)?;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&result).unwrap());
+        } else {
+            let display_name = file.display();
+            println!(
+                "Updated agent instructions in {display_name} ({})",
+                result.action.as_str()
+            );
+        }
+        return Ok(());
+    }
+
     let text = agent_instructions();
     if as_json {
         let payload = InstructionsOutput { instructions: text };
