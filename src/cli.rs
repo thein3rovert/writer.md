@@ -2,7 +2,11 @@ use crate::config::{
     DEFAULT_PROJECTS_DIR, GlobalConfig, ProjectSource, resolve_context, resolve_global_config_path,
     save_global_config,
 };
+use crate::editor::{
+    SectionEditMode, SectionEditRequest, check_notes, edit_section_validated, write_validated_note,
+};
 use crate::error::{Result, WriterError};
+use crate::linter::{LintConfig, LintReport};
 use crate::reader::{
     active_rules, list_feature_files, list_projects, outline_note, read_project_status, view_note,
 };
@@ -10,6 +14,8 @@ use crate::scaffold::{create_feature, create_fix, init_project, resolve_date};
 use crate::schema::DocStatus;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
+use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -108,11 +114,40 @@ pub enum Commands {
         action: FixAction,
     },
     /// Write a full note after passing Markdown AST lint checks
-    Write,
+    Write {
+        /// Note target (shorthand or project-relative path)
+        target: String,
+
+        /// Read markdown content from a file (defaults to stdin when omitted)
+        #[arg(long)]
+        file: Option<PathBuf>,
+
+        /// Pass markdown content directly on the command line
+        #[arg(long, allow_hyphen_values = true)]
+        content: Option<String>,
+
+        /// Treat lint warnings as blocking errors
+        #[arg(long)]
+        strict: bool,
+
+        /// Override updated date in frontmatter (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
     /// Set or append a targeted heading section after passing lint checks
-    Section,
-    /// Run the Markdown AST linter against notes without modifying files
-    Check,
+    Section {
+        #[command(subcommand)]
+        action: SectionAction,
+    },
+    /// Run the Markdown AST linter against a note, feature, or entire project
+    Check {
+        /// Optional target (note shorthand, `feature:<slug>`, or omitted for the whole project)
+        target: Option<String>,
+
+        /// Treat lint warnings as errors
+        #[arg(long)]
+        strict: bool,
+    },
     /// Append a structured entry to feature updates.md
     Update,
     /// Record a decision in 03-decisions.md or feature implementation.md
@@ -178,6 +213,60 @@ pub enum FixAction {
         status: String,
 
         /// Override date prefix (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SectionAction {
+    /// Replace the body of a single heading section while preserving the rest of the note
+    Set {
+        /// Note target (shorthand or project-relative path)
+        target: String,
+
+        /// Heading text or Category prefix to replace
+        #[arg(long)]
+        section: String,
+
+        /// Read replacement section content from a file (defaults to stdin when omitted)
+        #[arg(long)]
+        file: Option<PathBuf>,
+
+        /// Pass replacement section content inline
+        #[arg(long, allow_hyphen_values = true)]
+        content: Option<String>,
+
+        /// Treat lint warnings as blocking errors
+        #[arg(long)]
+        strict: bool,
+
+        /// Override updated date in frontmatter (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
+    /// Append markdown to a single heading section while preserving existing content
+    Append {
+        /// Note target (shorthand or project-relative path)
+        target: String,
+
+        /// Heading text or Category prefix to append to
+        #[arg(long)]
+        section: String,
+
+        /// Read appended content from a file (defaults to stdin when omitted)
+        #[arg(long)]
+        file: Option<PathBuf>,
+
+        /// Pass appended content inline
+        #[arg(long, allow_hyphen_values = true)]
+        content: Option<String>,
+
+        /// Treat lint warnings as blocking errors
+        #[arg(long)]
+        strict: bool,
+
+        /// Override updated date in frontmatter (YYYY-MM-DD)
         #[arg(long)]
         date: Option<String>,
     },
@@ -273,9 +362,33 @@ pub fn run(cli: Cli) -> Result<()> {
         Commands::Fix { action } => {
             run_fix(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
         }
-        Commands::Write => Err(WriterError::NotImplemented { command: "write" }),
-        Commands::Section => Err(WriterError::NotImplemented { command: "section" }),
-        Commands::Check => Err(WriterError::NotImplemented { command: "check" }),
+        Commands::Write {
+            target,
+            file,
+            content,
+            strict,
+            date,
+        } => run_write(
+            &target,
+            file.as_deref(),
+            content.as_deref(),
+            strict,
+            date.as_deref(),
+            cli.config.as_deref(),
+            cli.project.as_deref(),
+            cli.json,
+        ),
+        Commands::Section { action } => {
+            run_section(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
+        }
+        Commands::Check { target, strict } => run_check(
+            target.as_deref(),
+            strict,
+            cli.config.as_deref(),
+            cli.project.as_deref(),
+            cli.json,
+            cli.plain,
+        ),
         Commands::Update => Err(WriterError::NotImplemented { command: "update" }),
         Commands::Decision => Err(WriterError::NotImplemented { command: "decision" }),
         Commands::Question => Err(WriterError::NotImplemented { command: "question" }),
@@ -287,6 +400,49 @@ fn current_dir() -> Result<PathBuf> {
         path: PathBuf::from("."),
         source,
     })
+}
+
+fn read_input_text(
+    command: &'static str,
+    file: Option<&Path>,
+    content: Option<&str>,
+) -> Result<String> {
+    let raw = if let Some(text) = content {
+        text.to_string()
+    } else if let Some(path) = file {
+        fs::read_to_string(path).map_err(|source| WriterError::IoRead {
+            path: path.to_path_buf(),
+            source,
+        })?
+    } else {
+        let mut buf = String::new();
+        io::stdin()
+            .read_to_string(&mut buf)
+            .map_err(|source| WriterError::IoRead {
+                path: PathBuf::from("<stdin>"),
+                source,
+            })?;
+        buf
+    };
+
+    if raw.trim().is_empty() {
+        return Err(WriterError::EmptyInput { command });
+    }
+    Ok(raw)
+}
+
+fn print_report_warnings(report: &LintReport) {
+    for diag in &report.diagnostics {
+        eprintln!(
+            "  {}:{} [{}] ({}) {}",
+            diag.file,
+            diag.line,
+            diag.severity.as_str(),
+            diag.rule,
+            diag.message
+        );
+        eprintln!("    hint: {}", diag.hint);
+    }
 }
 
 fn run_config(
@@ -447,10 +603,7 @@ fn run_status(
         return Ok(());
     }
 
-    println!(
-        "Project: {} ({})",
-        status.project, status.status
-    );
+    println!("Project: {} ({})", status.project, status.status);
     if let Some(updated) = &status.updated {
         println!("Updated: {updated}");
     }
@@ -817,4 +970,176 @@ fn run_fix(
             Ok(())
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_write(
+    target: &str,
+    file: Option<&Path>,
+    content: Option<&str>,
+    strict: bool,
+    date_override: Option<&str>,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    let cwd = current_dir()?;
+    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let (_, project_dir) = ctx.require_project()?;
+    let date = resolve_date(date_override)?;
+    let markdown = read_input_text("write", file, content)?;
+    let lint_cfg = LintConfig::default();
+
+    let result = write_validated_note(project_dir, target, &markdown, &date, &lint_cfg, strict)?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+    } else {
+        println!(
+            "Wrote {} ({} warning(s))",
+            result.relative_path, result.report.warning_count
+        );
+        if result.report.warning_count > 0 {
+            print_report_warnings(&result.report);
+        }
+    }
+    Ok(())
+}
+
+fn run_section(
+    action: SectionAction,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    let (mode, target, section, file, content, strict, date_override, cmd_name) = match action {
+        SectionAction::Set {
+            target,
+            section,
+            file,
+            content,
+            strict,
+            date,
+        } => (
+            SectionEditMode::Set,
+            target,
+            section,
+            file,
+            content,
+            strict,
+            date,
+            "section set",
+        ),
+        SectionAction::Append {
+            target,
+            section,
+            file,
+            content,
+            strict,
+            date,
+        } => (
+            SectionEditMode::Append,
+            target,
+            section,
+            file,
+            content,
+            strict,
+            date,
+            "section append",
+        ),
+    };
+
+    let cwd = current_dir()?;
+    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let (_, project_dir) = ctx.require_project()?;
+    let resolved_date = resolve_date(date_override.as_deref())?;
+    let body = read_input_text(cmd_name, file.as_deref(), content.as_deref())?;
+    let lint_cfg = LintConfig::default();
+
+    let result = edit_section_validated(&SectionEditRequest {
+        project_dir,
+        target: &target,
+        section_query: &section,
+        body_input: &body,
+        mode,
+        date: &resolved_date,
+        lint_cfg: &lint_cfg,
+        strict,
+    })?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+    } else {
+        let verb = match mode {
+            SectionEditMode::Set => "Updated",
+            SectionEditMode::Append => "Appended to",
+        };
+        println!(
+            "{verb} section '{}' in {} ({} warning(s))",
+            result.section.as_deref().unwrap_or(&section),
+            result.relative_path,
+            result.report.warning_count
+        );
+        if result.report.warning_count > 0 {
+            print_report_warnings(&result.report);
+        }
+    }
+    Ok(())
+}
+
+fn run_check(
+    target: Option<&str>,
+    strict: bool,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+    plain: bool,
+) -> Result<()> {
+    let cwd = current_dir()?;
+    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let (project_slug, project_dir) = ctx.require_project()?;
+    let lint_cfg = LintConfig::default();
+
+    let check = check_notes(project_dir, project_slug, target, &lint_cfg, strict)?;
+
+    if !check.passed {
+        return Err(WriterError::LintFailed {
+            reports: check.reports,
+            error_count: check.total_errors,
+            warning_count: check.total_warnings,
+        });
+    }
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&check).unwrap());
+    } else if plain {
+        println!(
+            "ok\tfiles={}\terrors={}\twarnings={}",
+            check.total_files, check.total_errors, check.total_warnings
+        );
+        for report in &check.reports {
+            for diag in &report.diagnostics {
+                println!(
+                    "{}\tL{}\t{}\t{}\t{}",
+                    diag.file,
+                    diag.line,
+                    diag.severity.as_str(),
+                    diag.rule,
+                    diag.message
+                );
+            }
+        }
+    } else {
+        println!(
+            "Checked {} file(s): {} error(s), {} warning(s)",
+            check.total_files, check.total_errors, check.total_warnings
+        );
+        for report in &check.reports {
+            if !report.diagnostics.is_empty() {
+                print_report_warnings(report);
+            }
+        }
+    }
+
+    Ok(())
 }

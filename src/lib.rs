@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod config;
+pub mod editor;
 pub mod error;
 pub mod linter;
 pub mod markdown;

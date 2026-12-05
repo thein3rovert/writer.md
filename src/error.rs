@@ -1,3 +1,4 @@
+use crate::linter::LintReport;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -76,6 +77,16 @@ pub enum WriterError {
         matches: String,
     },
 
+    #[error("Lint validation failed with {error_count} error(s) and {warning_count} warning(s); no files were modified.")]
+    LintFailed {
+        reports: Vec<LintReport>,
+        error_count: usize,
+        warning_count: usize,
+    },
+
+    #[error("Empty input provided for `{command}`. Pass `--content`, `--file`, or pipe markdown on stdin.")]
+    EmptyInput { command: &'static str },
+
     #[error("Command `{command}` is planned for an upcoming task and is not implemented yet.")]
     NotImplemented { command: &'static str },
 }
@@ -100,6 +111,8 @@ impl WriterError {
             Self::AlreadyExists { .. } => "ALREADY_EXISTS",
             Self::MissingSection { .. } => "MISSING_SECTION",
             Self::AmbiguousSection { .. } => "AMBIGUOUS_SECTION",
+            Self::LintFailed { .. } => "LINT_FAILED",
+            Self::EmptyInput { .. } => "EMPTY_INPUT",
             Self::NotImplemented { .. } => "NOT_IMPLEMENTED",
         }
     }

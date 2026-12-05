@@ -350,6 +350,43 @@ pub fn parse_atx_heading(trimmed_line: &str) -> Option<(u8, String)> {
     Some((hashes as u8, text.to_string()))
 }
 
+pub fn update_frontmatter_field(markdown: &str, key: &str, new_value: &str) -> String {
+    let mut lines: Vec<String> = markdown.lines().map(ToOwned::to_owned).collect();
+    if lines.first().map(|l| l.trim()) != Some("---") {
+        return markdown.to_string();
+    }
+
+    let Some(close_idx) = lines.iter().enumerate().skip(1).find_map(|(idx, line)| {
+        if line.trim() == "---" {
+            Some(idx)
+        } else {
+            None
+        }
+    }) else {
+        return markdown.to_string();
+    };
+
+    let prefix = format!("{key}:");
+    let mut replaced = false;
+    for line in &mut lines[1..close_idx] {
+        if line.starts_with(&prefix) {
+            *line = format!("{key}: {new_value}");
+            replaced = true;
+            break;
+        }
+    }
+
+    if !replaced {
+        lines.insert(close_idx, format!("{key}: {new_value}"));
+    }
+
+    let mut out = lines.join("\n");
+    if markdown.ends_with('\n') || !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
