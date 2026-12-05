@@ -88,34 +88,56 @@ pub fn validate_slug(kind: &'static str, slug: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-pub fn init_project(
-    projects_root: &Path,
-    project_slug: &str,
-    title_override: Option<&str>,
-    link_repo: bool,
-    cwd: &Path,
-    date: &str,
-) -> Result<InitProjectResult> {
-    let slug = project_slug.trim();
+pub struct InitProjectOptions<'a> {
+    pub projects_root: &'a Path,
+    pub project_slug: &'a str,
+    pub title_override: Option<&'a str>,
+    pub link_repo: bool,
+    pub adopt: bool,
+    pub cwd: &'a Path,
+    pub date: &'a str,
+}
+
+pub fn init_project(opts: &InitProjectOptions<'_>) -> Result<InitProjectResult> {
+    let slug = opts.project_slug.trim();
     validate_project_slug(slug)?;
 
-    let project_dir = projects_root.join(slug);
+    let project_dir = opts.projects_root.join(slug);
+    let base_filenames = [
+        PROJECT_OVERVIEW_FILE,
+        PROJECT_ARCHITECTURE_FILE,
+        PROJECT_CHANGELOG_FILE,
+        PROJECT_DECISIONS_FILE,
+    ];
+
     if project_dir.exists() {
-        return Err(WriterError::AlreadyExists {
-            kind: "Project",
-            path: project_dir,
-        });
+        if !opts.adopt {
+            return Err(WriterError::AlreadyExists {
+                kind: "Project",
+                path: project_dir,
+            });
+        }
+        for name in base_filenames {
+            let candidate = project_dir.join(name);
+            if candidate.exists() {
+                return Err(WriterError::AlreadyExists {
+                    kind: "Project base file",
+                    path: candidate,
+                });
+            }
+        }
     }
 
-    let repo_cfg_path = cwd.join(REPO_CONFIG_FILE);
-    if link_repo && repo_cfg_path.exists() {
+    let repo_cfg_path = opts.cwd.join(REPO_CONFIG_FILE);
+    if opts.link_repo && repo_cfg_path.exists() {
         return Err(WriterError::AlreadyExists {
             kind: "Repository config (.writer.toml)",
             path: repo_cfg_path,
         });
     }
 
-    let display_title = title_override
+    let display_title = opts
+        .title_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
@@ -129,19 +151,19 @@ pub fn init_project(
     let files = [
         (
             PROJECT_OVERVIEW_FILE,
-            render_project_overview(slug, &display_title, date),
+            render_project_overview(slug, &display_title, opts.date),
         ),
         (
             PROJECT_ARCHITECTURE_FILE,
-            render_project_architecture(slug, &display_title, date),
+            render_project_architecture(slug, &display_title, opts.date),
         ),
         (
             PROJECT_CHANGELOG_FILE,
-            render_project_changelog(slug, &display_title, date),
+            render_project_changelog(slug, &display_title, opts.date),
         ),
         (
             PROJECT_DECISIONS_FILE,
-            render_project_decisions(slug, &display_title, date),
+            render_project_decisions(slug, &display_title, opts.date),
         ),
     ];
 
@@ -155,7 +177,7 @@ pub fn init_project(
         created_files.push(path);
     }
 
-    let repo_config_path = if link_repo {
+    let repo_config_path = if opts.link_repo {
         let repo_cfg = RepoConfig {
             project: slug.to_string(),
             rules: None,
@@ -417,8 +439,16 @@ mod tests {
         let repo_dir = tmp.path().join("repo");
         fs::create_dir_all(&repo_dir).unwrap();
 
-        let init = init_project(&projects_root, "my-app", None, true, &repo_dir, "2026-12-05")
-            .unwrap();
+        let init = init_project(&InitProjectOptions {
+            projects_root: &projects_root,
+            project_slug: "my-app",
+            title_override: None,
+            link_repo: true,
+            adopt: false,
+            cwd: &repo_dir,
+            date: "2026-12-05",
+        })
+        .unwrap();
         assert_eq!(init.created_files.len(), 4);
         assert!(init.project_dir.join(PROJECT_OVERVIEW_FILE).is_file());
         assert!(init.project_dir.join(PROJECT_ARCHITECTURE_FILE).is_file());
@@ -427,7 +457,15 @@ mod tests {
         assert!(repo_dir.join(REPO_CONFIG_FILE).is_file());
 
         // Duplicate init fails cleanly
-        let dup_init = init_project(&projects_root, "my-app", None, false, &repo_dir, "2026-12-05");
+        let dup_init = init_project(&InitProjectOptions {
+            projects_root: &projects_root,
+            project_slug: "my-app",
+            title_override: None,
+            link_repo: false,
+            adopt: false,
+            cwd: &repo_dir,
+            date: "2026-12-05",
+        });
         assert_eq!(dup_init.unwrap_err().code(), "ALREADY_EXISTS");
 
         // Create feature

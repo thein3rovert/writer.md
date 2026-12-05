@@ -15,7 +15,9 @@ use crate::reader::{
     active_rules, agent_instructions, list_feature_files, list_projects, outline_note,
     read_project_status, view_note,
 };
-use crate::scaffold::{create_feature, create_fix, init_project, resolve_date};
+use crate::scaffold::{
+    InitProjectOptions, create_feature, create_fix, init_project, resolve_date,
+};
 use crate::schema::DocStatus;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
@@ -71,6 +73,10 @@ pub enum Commands {
         /// Write a .writer.toml pointer file in the current repository
         #[arg(long)]
         link: bool,
+
+        /// Adopt an existing project directory that does not yet contain standard base files
+        #[arg(long)]
+        adopt: bool,
 
         /// Override creation date (YYYY-MM-DD)
         #[arg(long)]
@@ -439,11 +445,13 @@ pub fn run(cli: Cli) -> Result<()> {
             slug,
             title,
             link,
+            adopt,
             date,
         } => run_init(
             slug,
             title,
             link,
+            adopt,
             date,
             cli.config.as_deref(),
             cli.project.as_deref(),
@@ -660,10 +668,12 @@ fn run_config(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_init(
     slug_arg: Option<String>,
     title: Option<String>,
     link: bool,
+    adopt: bool,
     date_override: Option<String>,
     config_override: Option<&Path>,
     project_override: Option<&str>,
@@ -676,14 +686,15 @@ fn run_init(
         .ok_or(WriterError::ProjectNotResolved)?;
     let date = resolve_date(date_override.as_deref())?;
 
-    let result = init_project(
-        &ctx.projects_root,
-        &slug,
-        title.as_deref(),
-        link,
-        &cwd,
-        &date,
-    )?;
+    let result = init_project(&InitProjectOptions {
+        projects_root: &ctx.projects_root,
+        project_slug: &slug,
+        title_override: title.as_deref(),
+        link_repo: link,
+        adopt,
+        cwd: &cwd,
+        date: &date,
+    })?;
 
     if as_json {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());

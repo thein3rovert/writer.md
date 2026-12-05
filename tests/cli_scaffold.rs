@@ -192,3 +192,57 @@ fn fix_new_creates_dated_fix_note_with_required_sections() {
         .failure()
         .stderr(predicate::str::contains("ALREADY_EXISTS"));
 }
+
+#[test]
+fn init_adopt_scaffolds_existing_folder_preserving_existing_notes_and_blocking_base_overwrites() {
+    let tmp = TempDir::new().unwrap();
+    let (vault, cfg) = setup_vault_and_config(&tmp);
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+
+    // Existing vault project folder containing user draft notes
+    let existing_dir = vault.join("project").join("writer.md");
+    fs::create_dir_all(&existing_dir).unwrap();
+    let draft_note = existing_dir.join("Note Writer.md");
+    fs::write(&draft_note, "# My personal draft\n").unwrap();
+
+    // Without --adopt, init must fail safely
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["init", "writer.md"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("ALREADY_EXISTS"));
+
+    // With --adopt --link, base files and .writer.toml are created while existing note stays untouched
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["init", "writer.md", "--adopt", "--link", "--date", "2026-12-05"])
+        .assert()
+        .success();
+
+    for name in [
+        "00-overview.md",
+        "01-architecture.md",
+        "02-changelog.md",
+        "03-decisions.md",
+    ] {
+        assert!(existing_dir.join(name).is_file(), "missing {name}");
+    }
+    assert_eq!(
+        fs::read_to_string(&draft_note).unwrap(),
+        "# My personal draft\n"
+    );
+    assert!(repo.join(".writer.toml").is_file());
+
+    // Running --adopt a second time must STILL fail because base files already exist
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["init", "writer.md", "--adopt"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("ALREADY_EXISTS"));
+}
