@@ -413,3 +413,100 @@ fn init_link_and_instructions_apply_manage_agents_md_cleanly_alongside_backlog()
             .contains("<!-- WRITER.MD GUIDELINES START -->")
     );
 }
+
+#[test]
+fn init_and_commands_support_nested_per_project_dir_with_spaces_via_dir_flag_and_repo_toml() {
+    let tmp = TempDir::new().unwrap();
+    let (vault, cfg) = setup_vault_and_config(&tmp);
+    let repo = tmp.path().join("ztp-repo");
+    fs::create_dir_all(&repo).unwrap();
+
+    // Pre-existing work subfolder in vault (like `work/projects/Network Automation/`)
+    let nested_parent = vault.join("work").join("projects").join("Network Automation");
+    fs::create_dir_all(&nested_parent).unwrap();
+
+    // Unsafe `--dir` paths (parent traversal / absolute) are rejected cleanly
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["init", "ztp", "--dir", "../escape", "--link"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("INVALID_CONFIG"));
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["init", "ztp", "--dir", "/etc/outside", "--link"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("INVALID_CONFIG"));
+
+    // Initialize `ztp` inside `work/projects/Network Automation/` and persist into `.writer.toml`
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "init",
+            "ztp",
+            "--title",
+            "ZTP",
+            "--dir",
+            "work/projects/Network Automation",
+            "--link",
+            "--date",
+            "2026-12-05",
+        ])
+        .assert()
+        .success();
+
+    let ztp_dir = nested_parent.join("ztp");
+    assert!(ztp_dir.join("00-overview.md").is_file());
+    let repo_toml = fs::read_to_string(repo.join(".writer.toml")).unwrap();
+    assert!(repo_toml.contains("project = \"ztp\""));
+    assert!(repo_toml.contains("projects_dir = \"work/projects/Network Automation\""));
+
+    // Subsequent commands inside the repo need ZERO `--dir` flag
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["status", "--plain"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("project: ztp"));
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["feature", "new", "switch-onboarding", "--date", "2026-12-05"])
+        .assert()
+        .success();
+    assert!(
+        ztp_dir
+            .join("features")
+            .join("01-switch-onboarding")
+            .join("overview.md")
+            .is_file()
+    );
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["check", "--strict"])
+        .assert()
+        .success();
+
+    // Outside the repo, `--dir` lets you list and target projects in that nested folder directly
+    writer_cmd()
+        .current_dir(tmp.path())
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "list",
+            "--projects",
+            "--dir",
+            "work/projects/Network Automation",
+            "--plain",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ztp\t"));
+}

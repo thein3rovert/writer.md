@@ -28,6 +28,8 @@ fn default_projects_dir() -> String {
 #[serde(deny_unknown_fields)]
 pub struct RepoConfig {
     pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "dir")]
+    pub projects_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<LintRuleOverrides>,
 }
@@ -164,6 +166,9 @@ pub fn load_repo_config(repo_config_path: &Path) -> Result<RepoConfig> {
 
     cfg.project = cfg.project.trim().to_string();
     validate_project_slug(&cfg.project)?;
+    if let Some(ref raw_dir) = cfg.projects_dir {
+        cfg.projects_dir = Some(validate_projects_dir(raw_dir, repo_config_path)?);
+    }
     Ok(cfg)
 }
 
@@ -190,6 +195,7 @@ pub fn resolve_effective_lint_config(config_override: Option<&Path>, cwd: &Path)
 pub fn resolve_context(
     config_override: Option<&Path>,
     project_override: Option<&str>,
+    dir_override: Option<&str>,
     cwd: &Path,
 ) -> Result<ResolvedContext> {
     let config_path = resolve_global_config_path(config_override)?;
@@ -199,22 +205,28 @@ pub fn resolve_context(
     apply_global_rules(&mut lint_config, &config_path, &global)?;
 
     let vault_path = expand_vault_path(&global.vault_path);
-    let projects_root = join_cross_platform(&vault_path, &global.projects_dir);
+    let mut effective_projects_dir = global.projects_dir;
 
     let (project, project_source) = if let Some(cli_project) = project_override {
         let trimmed = cli_project.trim();
         validate_project_slug(trimmed)?;
-        // Still apply repo-level `[rules]` if the current repo matches the targeted project
+        // Still apply repo-level `[rules]` and `projects_dir` if the current repo matches the targeted project
         if let Some(repo_path) = find_repo_config(cwd)
             && let Ok(repo_cfg) = load_repo_config(&repo_path)
             && repo_cfg.project == trimmed
         {
             apply_repo_rules(&mut lint_config, &repo_path, &repo_cfg)?;
+            if let Some(repo_dir) = repo_cfg.projects_dir {
+                effective_projects_dir = repo_dir;
+            }
         }
         (Some(trimmed.to_string()), ProjectSource::CliFlag)
     } else if let Some(repo_path) = find_repo_config(cwd) {
         let repo_cfg = load_repo_config(&repo_path)?;
         apply_repo_rules(&mut lint_config, &repo_path, &repo_cfg)?;
+        if let Some(repo_dir) = repo_cfg.projects_dir {
+            effective_projects_dir = repo_dir;
+        }
         (
             Some(repo_cfg.project),
             ProjectSource::RepoConfig { path: repo_path },
@@ -223,6 +235,12 @@ pub fn resolve_context(
         (None, ProjectSource::None)
     };
 
+    if let Some(cli_dir) = dir_override {
+        effective_projects_dir = validate_projects_dir(cli_dir, &config_path)?;
+    }
+
+    let projects_root = join_cross_platform(&vault_path, &effective_projects_dir);
+
     let project_dir = project
         .as_deref()
         .map(|slug| join_cross_platform(&projects_root, slug));
@@ -230,7 +248,7 @@ pub fn resolve_context(
     Ok(ResolvedContext {
         config_path,
         vault_path,
-        projects_dir: global.projects_dir,
+        projects_dir: effective_projects_dir,
         projects_root,
         project,
         project_dir,
@@ -314,6 +332,35 @@ pub fn validate_project_slug(slug: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn validate_projects_dir(raw: &str, source_path: &Path) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') || is_windows_style_path(trimmed) {
+        return Err(WriterError::InvalidConfig {
+            path: source_path.to_path_buf(),
+            message: "`projects_dir` must be relative to the knowledge base root (cannot be an absolute path)".to_string(),
+        });
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(WriterError::InvalidConfig {
+            path: source_path.to_path_buf(),
+            message: "`projects_dir` cannot contain control characters".to_string(),
+        });
+    }
+    if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(WriterError::InvalidConfig {
+            path: source_path.to_path_buf(),
+            message: "`projects_dir` must not contain parent traversal ('..')".to_string(),
+        });
+    }
+
+    let cleaned = trimmed.trim_end_matches(['/', '\\']);
+    if cleaned == "." {
+        Ok(String::new())
+    } else {
+        Ok(cleaned.to_string())
+    }
+}
+
 fn validate_global_config(cfg: &GlobalConfig, config_path: &Path) -> Result<()> {
     if cfg.vault_path.trim().is_empty() {
         return Err(WriterError::InvalidConfig {
@@ -322,13 +369,7 @@ fn validate_global_config(cfg: &GlobalConfig, config_path: &Path) -> Result<()> 
         });
     }
 
-    let projects_dir = cfg.projects_dir.trim();
-    if projects_dir.split(['/', '\\']).any(|seg| seg == "..") {
-        return Err(WriterError::InvalidConfig {
-            path: config_path.to_path_buf(),
-            message: "`projects_dir` must not contain parent traversal ('..')".to_string(),
-        });
-    }
+    validate_projects_dir(&cfg.projects_dir, config_path)?;
 
     Ok(())
 }
@@ -449,7 +490,7 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(repo_root.join(REPO_CONFIG_FILE), "project = \"writer.md\"\n").unwrap();
 
-        let ctx = resolve_context(Some(&cfg_path), None, &nested).unwrap();
+        let ctx = resolve_context(Some(&cfg_path), None, None, &nested).unwrap();
         assert_eq!(ctx.project.as_deref(), Some("writer.md"));
         assert_eq!(ctx.project_dir, Some(PathBuf::from("/vault/project/writer.md")));
         assert_eq!(
@@ -478,7 +519,7 @@ mod tests {
         fs::create_dir_all(&repo_root).unwrap();
         fs::write(repo_root.join(REPO_CONFIG_FILE), "project = \"from-repo\"\n").unwrap();
 
-        let ctx = resolve_context(Some(&cfg_path), Some("override-app"), &repo_root).unwrap();
+        let ctx = resolve_context(Some(&cfg_path), Some("override-app"), None, &repo_root).unwrap();
         assert_eq!(ctx.project.as_deref(), Some("override-app"));
         assert_eq!(
             ctx.project_dir,
@@ -541,7 +582,7 @@ section_length = \"off\"
         )
         .unwrap();
 
-        let ctx = resolve_context(Some(&cfg_path), None, &repo).unwrap();
+        let ctx = resolve_context(Some(&cfg_path), None, None, &repo).unwrap();
         // Inherited from global config.toml
         assert_eq!(ctx.lint_config.paragraph_length, Severity::Error);
         // Inherited from sibling rules.toml
@@ -551,5 +592,49 @@ section_length = \"off\"
         assert_eq!(ctx.lint_config.section_length, Severity::Off);
         // Untouched default fallback
         assert_eq!(ctx.lint_config.max_words_per_bullet, 25);
+    }
+
+    #[test]
+    fn resolves_per_repo_projects_dir_and_cli_dir_override_safely() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("config.toml");
+        save_global_config(
+            &cfg_path,
+            &GlobalConfig {
+                vault_path: "/vault".to_string(),
+                projects_dir: "project".to_string(),
+                rules: None,
+            },
+        )
+        .unwrap();
+
+        let repo = tmp.path().join("ztp-repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            repo.join(REPO_CONFIG_FILE),
+            "project = \"ztp\"\nprojects_dir = \"work/projects/Network Automation/\"\n",
+        )
+        .unwrap();
+
+        // Repo `.writer.toml` overrides global `projects_dir` cleanly (including spaces & nested path)
+        let ctx = resolve_context(Some(&cfg_path), None, None, &repo).unwrap();
+        assert_eq!(ctx.projects_dir, "work/projects/Network Automation");
+        assert_eq!(
+            ctx.project_dir,
+            Some(PathBuf::from("/vault/work/projects/Network Automation/ztp"))
+        );
+
+        // CLI `--dir` overrides `.writer.toml`
+        let cli_ctx = resolve_context(Some(&cfg_path), None, Some("custom/team"), &repo).unwrap();
+        assert_eq!(cli_ctx.projects_dir, "custom/team");
+        assert_eq!(
+            cli_ctx.project_dir,
+            Some(PathBuf::from("/vault/custom/team/ztp"))
+        );
+
+        // Unsafe absolute or traversal paths are rejected
+        assert!(validate_projects_dir("../escape", &cfg_path).is_err());
+        assert!(validate_projects_dir("/etc/passwd", &cfg_path).is_err());
+        assert!(validate_projects_dir(r"C:\outside", &cfg_path).is_err());
     }
 }

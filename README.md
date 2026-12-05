@@ -34,9 +34,10 @@ cd /path/to/your/repo
 writer init my-app --title "My App" --link
 ```
 
-Use `--adopt` if the project folder already exists in your knowledge base with draft notes—it creates only the standard base files without touching existing files:
+Use `--dir` to place a project inside a nested vault subdirectory (persisted into `.writer.toml` automatically when paired with `--link`), or `--adopt` if the project folder already exists with draft notes:
 
 ```bash
+writer init ztp --dir "work/projects/Network Automation" --link
 writer init my-app --adopt --link
 ```
 

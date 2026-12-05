@@ -39,6 +39,10 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub project: Option<String>,
 
+    /// Vault-relative projects directory (e.g. "work/projects/Network Automation"; overrides .writer.toml and global projects_dir)
+    #[arg(short = 'd', long = "dir", global = true)]
+    pub dir: Option<String>,
+
     /// Path to global config.toml (overrides WRITER_MD_CONFIG and OS default)
     #[arg(short, long, global = true)]
     pub config: Option<PathBuf>,
@@ -449,11 +453,26 @@ struct FeatureListEntry {
     files: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct RunOpts<'a> {
+    config: Option<&'a Path>,
+    project: Option<&'a str>,
+    dir: Option<&'a str>,
+    json: bool,
+    plain: bool,
+}
+
 pub fn run(cli: Cli) -> Result<()> {
+    let opts = RunOpts {
+        config: cli.config.as_deref(),
+        project: cli.project.as_deref(),
+        dir: cli.dir.as_deref(),
+        json: cli.json,
+        plain: cli.plain,
+    };
+
     match cli.command {
-        Commands::Config { action } => {
-            run_config(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
-        }
+        Commands::Config { action } => run_config(action, opts),
         Commands::Init {
             slug,
             title,
@@ -461,55 +480,19 @@ pub fn run(cli: Cli) -> Result<()> {
             no_agents,
             adopt,
             date,
-        } => run_init(
-            slug,
-            title,
-            link,
-            !no_agents,
-            adopt,
-            date,
-            cli.config.as_deref(),
-            cli.project.as_deref(),
-            cli.json,
-        ),
-        Commands::Status => {
-            run_status(cli.config.as_deref(), cli.project.as_deref(), cli.json, cli.plain)
-        }
+        } => run_init(slug, title, link, !no_agents, adopt, date, opts),
+        Commands::Status => run_status(opts),
         Commands::List {
             projects,
             features,
             fixes,
-        } => run_list(
-            projects,
-            features,
-            fixes,
-            cli.config.as_deref(),
-            cli.project.as_deref(),
-            cli.json,
-            cli.plain,
-        ),
-        Commands::View { target, section } => run_view(
-            &target,
-            section.as_deref(),
-            cli.config.as_deref(),
-            cli.project.as_deref(),
-            cli.json,
-        ),
-        Commands::Outline { target } => run_outline(
-            &target,
-            cli.config.as_deref(),
-            cli.project.as_deref(),
-            cli.json,
-            cli.plain,
-        ),
-        Commands::Rules => run_rules(cli.config.as_deref(), cli.json, cli.plain),
-        Commands::Instructions { apply, file } => run_instructions(apply, &file, cli.json),
-        Commands::Feature { action } => {
-            run_feature(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
-        }
-        Commands::Fix { action } => {
-            run_fix(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
-        }
+        } => run_list(projects, features, fixes, opts),
+        Commands::View { target, section } => run_view(&target, section.as_deref(), opts),
+        Commands::Outline { target } => run_outline(&target, opts),
+        Commands::Rules => run_rules(opts.config, opts.json, opts.plain),
+        Commands::Instructions { apply, file } => run_instructions(apply, &file, opts.json),
+        Commands::Feature { action } => run_feature(action, opts),
+        Commands::Fix { action } => run_fix(action, opts),
         Commands::Write {
             target,
             file,
@@ -522,30 +505,13 @@ pub fn run(cli: Cli) -> Result<()> {
             content.as_deref(),
             strict,
             date.as_deref(),
-            cli.config.as_deref(),
-            cli.project.as_deref(),
-            cli.json,
+            opts,
         ),
-        Commands::Section { action } => {
-            run_section(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
-        }
-        Commands::Check { target, strict } => run_check(
-            target.as_deref(),
-            strict,
-            cli.config.as_deref(),
-            cli.project.as_deref(),
-            cli.json,
-            cli.plain,
-        ),
-        Commands::Update { action } => {
-            run_update(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
-        }
-        Commands::Decision { action } => {
-            run_decision(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
-        }
-        Commands::Question { action } => {
-            run_question(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
-        }
+        Commands::Section { action } => run_section(action, opts),
+        Commands::Check { target, strict } => run_check(target.as_deref(), strict, opts),
+        Commands::Update { action } => run_update(action, opts),
+        Commands::Decision { action } => run_decision(action, opts),
+        Commands::Question { action } => run_question(action, opts),
     }
 }
 
@@ -599,15 +565,11 @@ fn print_report_warnings(report: &LintReport) {
     }
 }
 
-fn run_config(
-    action: ConfigAction,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-) -> Result<()> {
+fn run_config(action: ConfigAction, opts: RunOpts<'_>) -> Result<()> {
+    let as_json = opts.json;
     match action {
         ConfigAction::Path => {
-            let path = resolve_global_config_path(config_override)?;
+            let path = resolve_global_config_path(opts.config)?;
             if as_json {
                 let payload = ConfigPathOutput {
                     exists: path.exists(),
@@ -623,7 +585,7 @@ fn run_config(
             vault,
             projects_dir,
         } => {
-            let path = resolve_global_config_path(config_override)?;
+            let path = resolve_global_config_path(opts.config)?;
             let existing_rules = if path.is_file() {
                 load_global_config(&path).ok().and_then(|c| c.rules)
             } else {
@@ -651,7 +613,7 @@ fn run_config(
         }
         ConfigAction::Show => {
             let cwd = current_dir()?;
-            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&ctx).unwrap());
             } else {
@@ -683,7 +645,6 @@ fn run_config(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_init(
     slug_arg: Option<String>,
     title: Option<String>,
@@ -691,21 +652,21 @@ fn run_init(
     update_agents: bool,
     adopt: bool,
     date_override: Option<String>,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
+    opts: RunOpts<'_>,
 ) -> Result<()> {
     let cwd = current_dir()?;
-    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
     let slug = slug_arg
-        .or_else(|| project_override.map(ToOwned::to_owned))
+        .or_else(|| opts.project.map(ToOwned::to_owned))
         .ok_or(WriterError::ProjectNotResolved)?;
     let date = resolve_date(date_override.as_deref())?;
+    let repo_projects_dir = opts.dir.map(|_| ctx.projects_dir.as_str());
 
     let result = init_project(&InitProjectOptions {
         projects_root: &ctx.projects_root,
         project_slug: &slug,
         title_override: title.as_deref(),
+        repo_projects_dir,
         link_repo: link,
         update_agents,
         adopt,
@@ -713,7 +674,7 @@ fn run_init(
         date: &date,
     })?;
 
-    if as_json {
+    if opts.json {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
     } else {
         let action = if result.adopted {
@@ -749,14 +710,10 @@ fn run_init(
     Ok(())
 }
 
-fn run_status(
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-    plain: bool,
-) -> Result<()> {
+fn run_status(opts: RunOpts<'_>) -> Result<()> {
+    let (as_json, plain) = (opts.json, opts.plain);
     let cwd = current_dir()?;
-    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
     let (project_slug, project_dir) = ctx.require_project()?;
     let status = read_project_status(project_dir, project_slug)?;
 
@@ -828,13 +785,11 @@ fn run_list(
     only_projects: bool,
     only_features: bool,
     only_fixes: bool,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-    plain: bool,
+    opts: RunOpts<'_>,
 ) -> Result<()> {
+    let (as_json, plain) = (opts.json, opts.plain);
     let cwd = current_dir()?;
-    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
 
     if only_projects || ctx.project.is_none() {
         let projects = list_projects(&ctx.projects_root)?;
@@ -955,19 +910,13 @@ fn run_list(
     Ok(())
 }
 
-fn run_view(
-    target: &str,
-    section: Option<&str>,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-) -> Result<()> {
+fn run_view(target: &str, section: Option<&str>, opts: RunOpts<'_>) -> Result<()> {
     let cwd = current_dir()?;
-    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
     let (_, project_dir) = ctx.require_project()?;
     let note = view_note(project_dir, target, section)?;
 
-    if as_json {
+    if opts.json {
         println!("{}", serde_json::to_string_pretty(&note).unwrap());
     } else {
         print!("{}", note.content);
@@ -975,15 +924,10 @@ fn run_view(
     Ok(())
 }
 
-fn run_outline(
-    target: &str,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-    plain: bool,
-) -> Result<()> {
+fn run_outline(target: &str, opts: RunOpts<'_>) -> Result<()> {
+    let (as_json, plain) = (opts.json, opts.plain);
     let cwd = current_dir()?;
-    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
     let (_, project_dir) = ctx.require_project()?;
     let outline = outline_note(project_dir, target)?;
 
@@ -1101,16 +1045,12 @@ fn run_instructions(apply: bool, file: &Path, as_json: bool) -> Result<()> {
     Ok(())
 }
 
-fn run_feature(
-    action: FeatureAction,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-) -> Result<()> {
+fn run_feature(action: FeatureAction, opts: RunOpts<'_>) -> Result<()> {
+    let as_json = opts.json;
     match action {
         FeatureAction::New { slug, title, date } => {
             let cwd = current_dir()?;
-            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
             let (project_slug, project_dir) = ctx.require_project()?;
             let resolved_date = resolve_date(date.as_deref())?;
 
@@ -1156,7 +1096,7 @@ fn run_feature(
             date,
         } => {
             let cwd = current_dir()?;
-            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
             let (project_slug, project_dir) = ctx.require_project()?;
             let resolved_date = resolve_date(date.as_deref())?;
 
@@ -1192,12 +1132,8 @@ fn run_feature(
     }
 }
 
-fn run_update(
-    action: UpdateAction,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-) -> Result<()> {
+fn run_update(action: UpdateAction, opts: RunOpts<'_>) -> Result<()> {
+    let as_json = opts.json;
     match action {
         UpdateAction::Add {
             feature,
@@ -1206,7 +1142,7 @@ fn run_update(
             date,
         } => {
             let cwd = current_dir()?;
-            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
             let (_, project_dir) = ctx.require_project()?;
             let resolved_date = resolve_date(date.as_deref())?;
 
@@ -1228,12 +1164,8 @@ fn run_update(
     }
 }
 
-fn run_decision(
-    action: DecisionAction,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-) -> Result<()> {
+fn run_decision(action: DecisionAction, opts: RunOpts<'_>) -> Result<()> {
+    let as_json = opts.json;
     match action {
         DecisionAction::Add {
             title,
@@ -1244,7 +1176,7 @@ fn run_decision(
             date,
         } => {
             let cwd = current_dir()?;
-            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
             let (_, project_dir) = ctx.require_project()?;
             let resolved_date = resolve_date(date.as_deref())?;
 
@@ -1273,14 +1205,10 @@ fn run_decision(
     }
 }
 
-fn run_question(
-    action: QuestionAction,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-) -> Result<()> {
+fn run_question(action: QuestionAction, opts: RunOpts<'_>) -> Result<()> {
+    let as_json = opts.json;
     let cwd = current_dir()?;
-    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
     let (_, project_dir) = ctx.require_project()?;
 
     match action {
@@ -1341,12 +1269,8 @@ fn run_question(
     }
 }
 
-fn run_fix(
-    action: FixAction,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-) -> Result<()> {
+fn run_fix(action: FixAction, opts: RunOpts<'_>) -> Result<()> {
+    let as_json = opts.json;
     match action {
         FixAction::New {
             slug,
@@ -1356,7 +1280,7 @@ fn run_fix(
             date,
         } => {
             let cwd = current_dir()?;
-            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
             let (project_slug, project_dir) = ctx.require_project()?;
             let parsed_status = DocStatus::from_str(&status)?;
             let resolved_date = resolve_date(date.as_deref())?;
@@ -1385,19 +1309,17 @@ fn run_fix(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_write(
     target: &str,
     file: Option<&Path>,
     content: Option<&str>,
     strict: bool,
     date_override: Option<&str>,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
+    opts: RunOpts<'_>,
 ) -> Result<()> {
+    let as_json = opts.json;
     let cwd = current_dir()?;
-    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
     let (_, project_dir) = ctx.require_project()?;
     let date = resolve_date(date_override)?;
     let markdown = read_input_text("write", file, content)?;
@@ -1418,12 +1340,8 @@ fn run_write(
     Ok(())
 }
 
-fn run_section(
-    action: SectionAction,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-) -> Result<()> {
+fn run_section(action: SectionAction, opts: RunOpts<'_>) -> Result<()> {
+    let as_json = opts.json;
     let (mode, target, section, file, content, strict, date_override, cmd_name) = match action {
         SectionAction::Set {
             target,
@@ -1462,7 +1380,7 @@ fn run_section(
     };
 
     let cwd = current_dir()?;
-    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
     let (_, project_dir) = ctx.require_project()?;
     let resolved_date = resolve_date(date_override.as_deref())?;
     let body = read_input_text(cmd_name, file.as_deref(), content.as_deref())?;
@@ -1498,16 +1416,10 @@ fn run_section(
     Ok(())
 }
 
-fn run_check(
-    target: Option<&str>,
-    strict: bool,
-    config_override: Option<&Path>,
-    project_override: Option<&str>,
-    as_json: bool,
-    plain: bool,
-) -> Result<()> {
+fn run_check(target: Option<&str>, strict: bool, opts: RunOpts<'_>) -> Result<()> {
+    let (as_json, plain) = (opts.json, opts.plain);
     let cwd = current_dir()?;
-    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
     let (project_slug, project_dir) = ctx.require_project()?;
 
     let check = check_notes(project_dir, project_slug, target, &ctx.lint_config, strict)?;

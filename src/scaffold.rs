@@ -182,6 +182,7 @@ pub struct InitProjectOptions<'a> {
     pub projects_root: &'a Path,
     pub project_slug: &'a str,
     pub title_override: Option<&'a str>,
+    pub repo_projects_dir: Option<&'a str>,
     pub link_repo: bool,
     pub update_agents: bool,
     pub adopt: bool,
@@ -272,6 +273,7 @@ pub fn init_project(opts: &InitProjectOptions<'_>) -> Result<InitProjectResult> 
     let repo_config_path = if opts.link_repo {
         let repo_cfg = RepoConfig {
             project: slug.to_string(),
+            projects_dir: opts.repo_projects_dir.map(ToOwned::to_owned),
             rules: None,
         };
         let toml_text =
@@ -552,6 +554,7 @@ mod tests {
             projects_root: &projects_root,
             project_slug: "my-app",
             title_override: None,
+            repo_projects_dir: None,
             link_repo: true,
             update_agents: true,
             adopt: false,
@@ -576,6 +579,7 @@ mod tests {
             projects_root: &projects_root,
             project_slug: "my-app",
             title_override: None,
+            repo_projects_dir: None,
             link_repo: false,
             update_agents: false,
             adopt: false,
