@@ -216,12 +216,33 @@ fn init_adopt_scaffolds_existing_folder_preserving_existing_notes_and_blocking_b
         .stderr(predicate::str::contains("ALREADY_EXISTS"));
 
     // With --adopt --link, base files and .writer.toml are created while existing note stays untouched
+    // and human output prints the full path once with short bulleted filenames
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
         .args(["init", "writer.md", "--adopt", "--link", "--date", "2026-12-05"])
         .assert()
-        .success();
+        .success()
+        .stdout(predicate::str::contains("Adopted project 'writer.md' at "))
+        .stdout(predicate::str::contains("  - 00-overview.md\n"))
+        .stdout(predicate::str::contains("  - 01-architecture.md\n"))
+        .stdout(predicate::str::contains("  - 02-changelog.md\n"))
+        .stdout(predicate::str::contains("  - 03-decisions.md\n"))
+        .stdout(predicate::str::contains("Linked: .writer.toml\n"))
+        .stdout(predicate::str::contains("created: /").not());
+
+    // Feature new human output also prints concise short filenames
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["feature", "new", "cleaner-output", "--date", "2026-12-06"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Created feature 'cleaner-output'"))
+        .stdout(predicate::str::contains("  - overview.md\n"))
+        .stdout(predicate::str::contains("  - implementation.md\n"))
+        .stdout(predicate::str::contains("  - updates.md\n"))
+        .stdout(predicate::str::contains("Linked: 00-overview.md -> "));
 
     for name in [
         "00-overview.md",

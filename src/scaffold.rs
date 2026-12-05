@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 pub struct InitProjectResult {
     pub project: String,
     pub project_dir: PathBuf,
+    pub adopted: bool,
     pub created_files: Vec<PathBuf>,
     pub repo_config_path: Option<PathBuf>,
 }
@@ -110,7 +111,8 @@ pub fn init_project(opts: &InitProjectOptions<'_>) -> Result<InitProjectResult> 
         PROJECT_DECISIONS_FILE,
     ];
 
-    if project_dir.exists() {
+    let existed = project_dir.exists();
+    if existed {
         if !opts.adopt {
             return Err(WriterError::AlreadyExists {
                 kind: "Project",
@@ -199,6 +201,7 @@ pub fn init_project(opts: &InitProjectOptions<'_>) -> Result<InitProjectResult> 
     Ok(InitProjectResult {
         project: slug.to_string(),
         project_dir,
+        adopted: existed && opts.adopt,
         created_files,
         repo_config_path,
     })

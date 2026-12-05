@@ -699,16 +699,26 @@ fn run_init(
     if as_json {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
     } else {
+        let action = if result.adopted {
+            "Adopted"
+        } else {
+            "Initialized"
+        };
         println!(
-            "Initialized project '{}' at {}",
+            "{action} project '{}' at {}",
             result.project,
             result.project_dir.display()
         );
+        println!("Created:");
         for file in &result.created_files {
-            println!("  created: {}", file.display());
+            let short = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            println!("  - {short}");
         }
-        if let Some(repo_cfg) = &result.repo_config_path {
-            println!("  linked:  {}", repo_cfg.display());
+        if result.repo_config_path.is_some() {
+            println!("Linked: .writer.toml");
         }
     }
     Ok(())
@@ -1077,14 +1087,21 @@ fn run_feature(
                     result.project,
                     result.status.as_str()
                 );
+                println!("Path: {}", result.feature_dir.display());
+                println!("Created:");
                 for file in &result.created_files {
-                    println!("  created: {}", file.display());
+                    let short = file
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or_default();
+                    println!("  - {short}");
                 }
-                println!(
-                    "  linked:  {} -> {}",
-                    result.overview_updated.display(),
-                    result.wikilink
-                );
+                let overview_name = result
+                    .overview_updated
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("00-overview.md");
+                println!("Linked: {overview_name} -> {}", result.wikilink);
             }
             Ok(())
         }
