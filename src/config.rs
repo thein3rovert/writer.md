@@ -1,17 +1,22 @@
 use crate::error::{Result, WriterError};
+use crate::linter::{LintConfig, LintRuleOverrides};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_ENV_VAR: &str = "WRITER_MD_CONFIG";
 pub const REPO_CONFIG_FILE: &str = ".writer.toml";
+pub const GLOBAL_RULES_FILE: &str = "rules.toml";
 pub const DEFAULT_PROJECTS_DIR: &str = "project";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct GlobalConfig {
     pub vault_path: String,
     #[serde(default = "default_projects_dir")]
     pub projects_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<LintRuleOverrides>,
 }
 
 fn default_projects_dir() -> String {
@@ -19,8 +24,11 @@ fn default_projects_dir() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct RepoConfig {
     pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<LintRuleOverrides>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -40,6 +48,8 @@ pub struct ResolvedContext {
     pub project: Option<String>,
     pub project_dir: Option<PathBuf>,
     pub project_source: ProjectSource,
+    #[serde(skip_serializing)]
+    pub lint_config: LintConfig,
 }
 
 impl ResolvedContext {
@@ -115,6 +125,18 @@ pub fn save_global_config(config_path: &Path, cfg: &GlobalConfig) -> Result<()> 
     })
 }
 
+pub fn load_rules_file(rules_path: &Path) -> Result<LintRuleOverrides> {
+    let raw = fs::read_to_string(rules_path).map_err(|source| WriterError::IoRead {
+        path: rules_path.to_path_buf(),
+        source,
+    })?;
+
+    toml::from_str(&raw).map_err(|err| WriterError::InvalidToml {
+        path: rules_path.to_path_buf(),
+        message: err.message().to_string(),
+    })
+}
+
 pub fn find_repo_config(start_dir: &Path) -> Option<PathBuf> {
     let mut current = Some(start_dir);
     while let Some(dir) = current {
@@ -144,6 +166,26 @@ pub fn load_repo_config(repo_config_path: &Path) -> Result<RepoConfig> {
     Ok(cfg)
 }
 
+/// Resolve effective LintConfig without failing when global config does not yet exist
+/// (used by `writer rules` so it works anywhere while still respecting active overrides).
+pub fn resolve_effective_lint_config(config_override: Option<&Path>, cwd: &Path) -> Result<LintConfig> {
+    let mut lint_cfg = LintConfig::default();
+
+    if let Ok(config_path) = resolve_global_config_path(config_override)
+        && config_path.is_file()
+    {
+        let global = load_global_config(&config_path)?;
+        apply_global_rules(&mut lint_cfg, &config_path, &global)?;
+    }
+
+    if let Some(repo_path) = find_repo_config(cwd) {
+        let repo_cfg = load_repo_config(&repo_path)?;
+        apply_repo_rules(&mut lint_cfg, &repo_path, &repo_cfg)?;
+    }
+
+    Ok(lint_cfg)
+}
+
 pub fn resolve_context(
     config_override: Option<&Path>,
     project_override: Option<&str>,
@@ -152,15 +194,26 @@ pub fn resolve_context(
     let config_path = resolve_global_config_path(config_override)?;
     let global = load_global_config(&config_path)?;
 
+    let mut lint_config = LintConfig::default();
+    apply_global_rules(&mut lint_config, &config_path, &global)?;
+
     let vault_path = expand_vault_path(&global.vault_path);
     let projects_root = join_cross_platform(&vault_path, &global.projects_dir);
 
     let (project, project_source) = if let Some(cli_project) = project_override {
         let trimmed = cli_project.trim();
         validate_project_slug(trimmed)?;
+        // Still apply repo-level `[rules]` if the current repo matches the targeted project
+        if let Some(repo_path) = find_repo_config(cwd)
+            && let Ok(repo_cfg) = load_repo_config(&repo_path)
+            && repo_cfg.project == trimmed
+        {
+            apply_repo_rules(&mut lint_config, &repo_path, &repo_cfg)?;
+        }
         (Some(trimmed.to_string()), ProjectSource::CliFlag)
     } else if let Some(repo_path) = find_repo_config(cwd) {
         let repo_cfg = load_repo_config(&repo_path)?;
+        apply_repo_rules(&mut lint_config, &repo_path, &repo_cfg)?;
         (
             Some(repo_cfg.project),
             ProjectSource::RepoConfig { path: repo_path },
@@ -181,7 +234,51 @@ pub fn resolve_context(
         project,
         project_dir,
         project_source,
+        lint_config,
     })
+}
+
+fn apply_global_rules(
+    lint_cfg: &mut LintConfig,
+    config_path: &Path,
+    global: &GlobalConfig,
+) -> Result<()> {
+    if let Some(ref rules) = global.rules {
+        lint_cfg.apply_overrides(rules);
+        lint_cfg.validate().map_err(|message| WriterError::InvalidConfig {
+            path: config_path.to_path_buf(),
+            message,
+        })?;
+    }
+
+    if let Some(parent) = config_path.parent() {
+        let sibling_rules = parent.join(GLOBAL_RULES_FILE);
+        if sibling_rules.is_file() {
+            let overrides = load_rules_file(&sibling_rules)?;
+            lint_cfg.apply_overrides(&overrides);
+            lint_cfg.validate().map_err(|message| WriterError::InvalidConfig {
+                path: sibling_rules,
+                message,
+            })?;
+        }
+    }
+
+    Ok(())
+}
+
+fn apply_repo_rules(
+    lint_cfg: &mut LintConfig,
+    repo_path: &Path,
+    repo_cfg: &RepoConfig,
+) -> Result<()> {
+    if let Some(ref rules) = repo_cfg.rules {
+        lint_cfg.apply_overrides(rules);
+        lint_cfg.validate().map_err(|message| WriterError::InvalidConfig {
+            path: repo_path.to_path_buf(),
+            message,
+        })?;
+    }
+    Ok(())
 }
 
 pub fn validate_project_slug(slug: &str) -> Result<()> {
@@ -300,6 +397,7 @@ pub fn join_cross_platform(base: &Path, sub: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::linter::Severity;
     use tempfile::TempDir;
 
     #[test]
@@ -340,6 +438,7 @@ mod tests {
             &GlobalConfig {
                 vault_path: "/vault".to_string(),
                 projects_dir: "project".to_string(),
+                rules: None,
             },
         )
         .unwrap();
@@ -369,6 +468,7 @@ mod tests {
             &GlobalConfig {
                 vault_path: "/vault".to_string(),
                 projects_dir: "project".to_string(),
+                rules: None,
             },
         )
         .unwrap();
@@ -400,5 +500,55 @@ mod tests {
         fs::write(&cfg_path, "vault_path = \"   \"\n").unwrap();
         let err = load_global_config(&cfg_path).unwrap_err();
         assert_eq!(err.code(), "INVALID_CONFIG");
+    }
+
+    #[test]
+    fn layers_default_global_and_project_rule_overrides() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("config.toml");
+        fs::write(
+            &cfg_path,
+            "\
+vault_path = \"/vault\"
+projects_dir = \"project\"
+
+[rules]
+paragraph_length = \"error\"
+max_bullets_per_list = 8
+",
+        )
+        .unwrap();
+
+        // Global sibling rules.toml overrides global config.toml [rules]
+        fs::write(
+            tmp.path().join(GLOBAL_RULES_FILE),
+            "max_section_words = 500\n",
+        )
+        .unwrap();
+
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            repo.join(REPO_CONFIG_FILE),
+            "\
+project = \"my-app\"
+
+[rules]
+max_bullets_per_list = 4
+section_length = \"off\"
+",
+        )
+        .unwrap();
+
+        let ctx = resolve_context(Some(&cfg_path), None, &repo).unwrap();
+        // Inherited from global config.toml
+        assert_eq!(ctx.lint_config.paragraph_length, Severity::Error);
+        // Inherited from sibling rules.toml
+        assert_eq!(ctx.lint_config.max_section_words, 500);
+        // Overridden by repo .writer.toml
+        assert_eq!(ctx.lint_config.max_bullets_per_list, 4);
+        assert_eq!(ctx.lint_config.section_length, Severity::Off);
+        // Untouched default fallback
+        assert_eq!(ctx.lint_config.max_words_per_bullet, 25);
     }
 }

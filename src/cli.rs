@@ -1,6 +1,6 @@
 use crate::config::{
-    DEFAULT_PROJECTS_DIR, GlobalConfig, ProjectSource, resolve_context, resolve_global_config_path,
-    save_global_config,
+    DEFAULT_PROJECTS_DIR, GlobalConfig, ProjectSource, load_global_config, resolve_context,
+    resolve_effective_lint_config, resolve_global_config_path, save_global_config,
 };
 use crate::editor::{
     SectionEditMode, SectionEditRequest, check_notes, edit_section_validated, write_validated_note,
@@ -10,9 +10,10 @@ use crate::lifecycle::{
     DecisionInput, ResolveQuestionInput, add_decision, add_feature_update, add_question,
     finish_feature, resolve_question,
 };
-use crate::linter::{LintConfig, LintReport};
+use crate::linter::LintReport;
 use crate::reader::{
-    active_rules, list_feature_files, list_projects, outline_note, read_project_status, view_note,
+    active_rules, agent_instructions, list_feature_files, list_projects, outline_note,
+    read_project_status, view_note,
 };
 use crate::scaffold::{create_feature, create_fix, init_project, resolve_date};
 use crate::schema::DocStatus;
@@ -167,6 +168,8 @@ pub enum Commands {
         #[command(subcommand)]
         action: QuestionAction,
     },
+    /// Print a concise copy-ready agent workflow guide for AGENTS.md or skills
+    Instructions,
 }
 
 #[derive(Debug, Subcommand)]
@@ -476,7 +479,8 @@ pub fn run(cli: Cli) -> Result<()> {
             cli.json,
             cli.plain,
         ),
-        Commands::Rules => run_rules(cli.json, cli.plain),
+        Commands::Rules => run_rules(cli.config.as_deref(), cli.json, cli.plain),
+        Commands::Instructions => run_instructions(cli.json),
         Commands::Feature { action } => {
             run_feature(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
         }
@@ -597,9 +601,15 @@ fn run_config(
             projects_dir,
         } => {
             let path = resolve_global_config_path(config_override)?;
+            let existing_rules = if path.is_file() {
+                load_global_config(&path).ok().and_then(|c| c.rules)
+            } else {
+                None
+            };
             let cfg = GlobalConfig {
                 vault_path: vault.trim().to_string(),
                 projects_dir: projects_dir.trim().to_string(),
+                rules: existing_rules,
             };
             save_global_config(&path, &cfg)?;
             if as_json {
@@ -969,8 +979,10 @@ fn run_outline(
     Ok(())
 }
 
-fn run_rules(as_json: bool, plain: bool) -> Result<()> {
-    let rules = active_rules();
+fn run_rules(config_override: Option<&Path>, as_json: bool, plain: bool) -> Result<()> {
+    let cwd = current_dir()?;
+    let lint_cfg = resolve_effective_lint_config(config_override, &cwd)?;
+    let rules = active_rules(&lint_cfg);
     if as_json {
         println!("{}", serde_json::to_string_pretty(&rules).unwrap());
         return Ok(());
@@ -1004,6 +1016,22 @@ fn run_rules(as_json: bool, plain: bool) -> Result<()> {
     println!("\nRequired H2 Sections by Doc Type:");
     for s in &rules.doc_schemas {
         println!("  - {}: {}", s.doc_type, s.required_sections.join(" -> "));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+struct InstructionsOutput {
+    instructions: &'static str,
+}
+
+fn run_instructions(as_json: bool) -> Result<()> {
+    let text = agent_instructions();
+    if as_json {
+        let payload = InstructionsOutput { instructions: text };
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+    } else {
+        print!("{text}");
     }
     Ok(())
 }
@@ -1059,7 +1087,6 @@ fn run_feature(
             let ctx = resolve_context(config_override, project_override, &cwd)?;
             let (project_slug, project_dir) = ctx.require_project()?;
             let resolved_date = resolve_date(date.as_deref())?;
-            let lint_cfg = LintConfig::default();
 
             let result = finish_feature(
                 project_dir,
@@ -1068,7 +1095,7 @@ fn run_feature(
                 &summary,
                 arch_changed,
                 &resolved_date,
-                &lint_cfg,
+                &ctx.lint_config,
             )?;
 
             if as_json {
@@ -1110,7 +1137,6 @@ fn run_update(
             let ctx = resolve_context(config_override, project_override, &cwd)?;
             let (_, project_dir) = ctx.require_project()?;
             let resolved_date = resolve_date(date.as_deref())?;
-            let lint_cfg = LintConfig::default();
 
             let result = add_feature_update(
                 project_dir,
@@ -1118,7 +1144,7 @@ fn run_update(
                 &title,
                 &summary,
                 &resolved_date,
-                &lint_cfg,
+                &ctx.lint_config,
             )?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&result).unwrap());
@@ -1149,7 +1175,6 @@ fn run_decision(
             let ctx = resolve_context(config_override, project_override, &cwd)?;
             let (_, project_dir) = ctx.require_project()?;
             let resolved_date = resolve_date(date.as_deref())?;
-            let lint_cfg = LintConfig::default();
 
             let result = add_decision(
                 project_dir,
@@ -1161,7 +1186,7 @@ fn run_decision(
                     feature: feature.as_deref(),
                     date: &resolved_date,
                 },
-                &lint_cfg,
+                &ctx.lint_config,
             )?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&result).unwrap());
@@ -1185,7 +1210,6 @@ fn run_question(
     let cwd = current_dir()?;
     let ctx = resolve_context(config_override, project_override, &cwd)?;
     let (_, project_dir) = ctx.require_project()?;
-    let lint_cfg = LintConfig::default();
 
     match action {
         QuestionAction::Add {
@@ -1194,8 +1218,13 @@ fn run_question(
             date,
         } => {
             let resolved_date = resolve_date(date.as_deref())?;
-            let result =
-                add_question(project_dir, &text, feature.as_deref(), &resolved_date, &lint_cfg)?;
+            let result = add_question(
+                project_dir,
+                &text,
+                feature.as_deref(),
+                &resolved_date,
+                &ctx.lint_config,
+            )?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&result).unwrap());
             } else {
@@ -1222,7 +1251,7 @@ fn run_question(
                     tradeoffs: tradeoffs.as_deref(),
                     date: &resolved_date,
                 },
-                &lint_cfg,
+                &ctx.lint_config,
             )?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&result).unwrap());
@@ -1300,9 +1329,8 @@ fn run_write(
     let (_, project_dir) = ctx.require_project()?;
     let date = resolve_date(date_override)?;
     let markdown = read_input_text("write", file, content)?;
-    let lint_cfg = LintConfig::default();
 
-    let result = write_validated_note(project_dir, target, &markdown, &date, &lint_cfg, strict)?;
+    let result = write_validated_note(project_dir, target, &markdown, &date, &ctx.lint_config, strict)?;
 
     if as_json {
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
@@ -1366,7 +1394,6 @@ fn run_section(
     let (_, project_dir) = ctx.require_project()?;
     let resolved_date = resolve_date(date_override.as_deref())?;
     let body = read_input_text(cmd_name, file.as_deref(), content.as_deref())?;
-    let lint_cfg = LintConfig::default();
 
     let result = edit_section_validated(&SectionEditRequest {
         project_dir,
@@ -1375,7 +1402,7 @@ fn run_section(
         body_input: &body,
         mode,
         date: &resolved_date,
-        lint_cfg: &lint_cfg,
+        lint_cfg: &ctx.lint_config,
         strict,
     })?;
 
@@ -1410,9 +1437,8 @@ fn run_check(
     let cwd = current_dir()?;
     let ctx = resolve_context(config_override, project_override, &cwd)?;
     let (project_slug, project_dir) = ctx.require_project()?;
-    let lint_cfg = LintConfig::default();
 
-    let check = check_notes(project_dir, project_slug, target, &lint_cfg, strict)?;
+    let check = check_notes(project_dir, project_slug, target, &ctx.lint_config, strict)?;
 
     if !check.passed {
         return Err(WriterError::LintFailed {

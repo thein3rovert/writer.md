@@ -23,7 +23,7 @@ impl Severity {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct LintConfig {
     pub frontmatter_schema: Severity,
@@ -83,6 +83,117 @@ impl Default for LintConfig {
             max_paragraph_sentences: 5,
             max_section_words: 400,
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LintRuleOverrides {
+    pub frontmatter_schema: Option<Severity>,
+    pub required_sections: Option<Severity>,
+    pub heading_format: Option<Severity>,
+    pub callout_types: Option<Severity>,
+    pub prose_first: Option<Severity>,
+    pub require_examples: Option<Severity>,
+    pub diagram_context: Option<Severity>,
+    pub bullet_hygiene: Option<Severity>,
+    pub paragraph_length: Option<Severity>,
+    pub section_length: Option<Severity>,
+
+    pub approved_callouts: Option<Vec<String>>,
+    pub diagram_languages: Option<Vec<String>>,
+    pub max_bullets_per_list: Option<usize>,
+    pub max_bullet_nesting: Option<usize>,
+    pub max_words_per_bullet: Option<usize>,
+    pub min_paragraph_sentences: Option<usize>,
+    pub max_paragraph_sentences: Option<usize>,
+    pub max_section_words: Option<usize>,
+}
+
+impl LintConfig {
+    pub fn apply_overrides(&mut self, overrides: &LintRuleOverrides) {
+        if let Some(v) = overrides.frontmatter_schema {
+            self.frontmatter_schema = v;
+        }
+        if let Some(v) = overrides.required_sections {
+            self.required_sections = v;
+        }
+        if let Some(v) = overrides.heading_format {
+            self.heading_format = v;
+        }
+        if let Some(v) = overrides.callout_types {
+            self.callout_types = v;
+        }
+        if let Some(v) = overrides.prose_first {
+            self.prose_first = v;
+        }
+        if let Some(v) = overrides.require_examples {
+            self.require_examples = v;
+        }
+        if let Some(v) = overrides.diagram_context {
+            self.diagram_context = v;
+        }
+        if let Some(v) = overrides.bullet_hygiene {
+            self.bullet_hygiene = v;
+        }
+        if let Some(v) = overrides.paragraph_length {
+            self.paragraph_length = v;
+        }
+        if let Some(v) = overrides.section_length {
+            self.section_length = v;
+        }
+        if let Some(ref v) = overrides.approved_callouts {
+            self.approved_callouts = v.clone();
+        }
+        if let Some(ref v) = overrides.diagram_languages {
+            self.diagram_languages = v.clone();
+        }
+        if let Some(v) = overrides.max_bullets_per_list {
+            self.max_bullets_per_list = v;
+        }
+        if let Some(v) = overrides.max_bullet_nesting {
+            self.max_bullet_nesting = v;
+        }
+        if let Some(v) = overrides.max_words_per_bullet {
+            self.max_words_per_bullet = v;
+        }
+        if let Some(v) = overrides.min_paragraph_sentences {
+            self.min_paragraph_sentences = v;
+        }
+        if let Some(v) = overrides.max_paragraph_sentences {
+            self.max_paragraph_sentences = v;
+        }
+        if let Some(v) = overrides.max_section_words {
+            self.max_section_words = v;
+        }
+    }
+
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.max_bullets_per_list == 0 {
+            return Err("`max_bullets_per_list` must be at least 1".to_string());
+        }
+        if self.max_bullet_nesting == 0 {
+            return Err("`max_bullet_nesting` must be at least 1".to_string());
+        }
+        if self.max_words_per_bullet == 0 {
+            return Err("`max_words_per_bullet` must be at least 1".to_string());
+        }
+        if self.min_paragraph_sentences == 0 {
+            return Err("`min_paragraph_sentences` must be at least 1".to_string());
+        }
+        if self.min_paragraph_sentences > self.max_paragraph_sentences {
+            return Err(format!(
+                "`min_paragraph_sentences` ({}) cannot exceed `max_paragraph_sentences` ({})",
+                self.min_paragraph_sentences, self.max_paragraph_sentences
+            ));
+        }
+        if self.max_section_words == 0 {
+            return Err("`max_section_words` must be at least 1".to_string());
+        }
+        if self.approved_callouts.is_empty() {
+            return Err("`approved_callouts` must contain at least one callout type".to_string());
+        }
+        Ok(())
     }
 }
 

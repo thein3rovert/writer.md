@@ -1,4 +1,5 @@
 use crate::error::{Result, WriterError};
+use crate::linter::LintConfig;
 use crate::markdown::{
     Frontmatter, HeadingEntry, OpenQuestion, SectionSlice, extract_open_questions, extract_outline,
     extract_section, parse_frontmatter,
@@ -71,8 +72,8 @@ pub struct NoteOutline {
 #[derive(Debug, Clone, Serialize)]
 pub struct LintRuleSpec {
     pub id: &'static str,
-    pub severity: &'static str,
-    pub threshold: &'static str,
+    pub severity: String,
+    pub threshold: String,
     pub description: &'static str,
 }
 
@@ -334,66 +335,79 @@ pub fn outline_note(project_dir: &Path, target: &str) -> Result<NoteOutline> {
     })
 }
 
-pub fn active_rules() -> RulesDocument {
+pub fn active_rules(cfg: &LintConfig) -> RulesDocument {
+    let callouts = cfg
+        .approved_callouts
+        .iter()
+        .map(|c| format!("[!{c}]"))
+        .collect::<Vec<_>>()
+        .join(", ");
+
     let lint_rules = vec![
         LintRuleSpec {
             id: "frontmatter-schema",
-            severity: "error",
-            threshold: "All shared + doc-type YAML fields",
+            severity: cfg.frontmatter_schema.as_str().to_string(),
+            threshold: "All shared + doc-type YAML fields".to_string(),
             description: "Requires title, type, project, status, created, updated, tags (plus feature on feature docs).",
         },
         LintRuleSpec {
             id: "required-sections",
-            severity: "error",
-            threshold: "Ordered H2 sections per doc type",
+            severity: cfg.required_sections.as_str().to_string(),
+            threshold: "Ordered H2 sections per doc type".to_string(),
             description: "Requires every expected H2 heading for the note's doc type in the defined order.",
         },
         LintRuleSpec {
             id: "heading-format",
-            severity: "error",
-            threshold: "Category | Clear Title",
+            severity: cfg.heading_format.as_str().to_string(),
+            threshold: "Category | Clear Title".to_string(),
             description: "Every H2 and H3 heading must follow `Category | Clear Title` with non-empty text on both sides of `|`.",
         },
         LintRuleSpec {
             id: "callout-types",
-            severity: "error",
-            threshold: "[!tip], [!note], [!warning], [!important], [!example]",
+            severity: cfg.callout_types.as_str().to_string(),
+            threshold: callouts,
             description: "Restricts Obsidian callouts to approved types and flags plain bold hacks like `**Warning:**` or `**Note:**`.",
         },
         LintRuleSpec {
             id: "prose-first",
-            severity: "error",
-            threshold: "Prose before bullets in narrative sections",
+            severity: cfg.prose_first.as_str().to_string(),
+            threshold: "Prose before bullets in narrative sections".to_string(),
             description: "Narrative H2 sections must open with prose (an optional 1-sentence `>` lead-in quote is allowed), not a bullet list.",
         },
         LintRuleSpec {
             id: "require-examples",
-            severity: "error",
-            threshold: ">= 1 fenced code block or [!example] callout",
+            severity: cfg.require_examples.as_str().to_string(),
+            threshold: ">= 1 fenced code block or [!example] callout".to_string(),
             description: "Concept/definition and usage sections must pair explanations with at least one concrete example.",
         },
         LintRuleSpec {
             id: "diagram-context",
-            severity: "error",
-            threshold: "Explanatory paragraph adjacent to diagrams",
+            severity: cfg.diagram_context.as_str().to_string(),
+            threshold: "Explanatory paragraph adjacent to diagrams".to_string(),
             description: "Every diagram code block (e.g. mermaid) must have an explanatory paragraph immediately before or after it.",
         },
         LintRuleSpec {
             id: "bullet-hygiene",
-            severity: "error",
-            threshold: "Max 6 bullets/list, max 2 nesting levels, max 25 words/bullet",
+            severity: cfg.bullet_hygiene.as_str().to_string(),
+            threshold: format!(
+                "Max {} bullets/list, max {} nesting levels, max {} words/bullet",
+                cfg.max_bullets_per_list, cfg.max_bullet_nesting, cfg.max_words_per_bullet
+            ),
             description: "Keeps bullet lists scannable and blocks mini-essay bullets or nested bullet floods.",
         },
         LintRuleSpec {
             id: "paragraph-length",
-            severity: "warn",
-            threshold: "2-5 sentences per paragraph",
-            description: "Flags 1-sentence fragments and 6+ sentence walls of text.",
+            severity: cfg.paragraph_length.as_str().to_string(),
+            threshold: format!(
+                "{}-{} sentences per paragraph",
+                cfg.min_paragraph_sentences, cfg.max_paragraph_sentences
+            ),
+            description: "Flags 1-sentence fragments and walls of text outside sentence bounds.",
         },
         LintRuleSpec {
             id: "section-length",
-            severity: "warn",
-            threshold: "Max 400 words per H2 section",
+            severity: cfg.section_length.as_str().to_string(),
+            threshold: format!("Max {} words per H2 section", cfg.max_section_words),
             description: "Prevents AI info-dumps inside a single section.",
         },
     ];
@@ -430,4 +444,33 @@ pub fn active_rules() -> RulesDocument {
         prose_guidance,
         doc_schemas,
     }
+}
+
+pub fn agent_instructions() -> &'static str {
+    "\
+<!-- WRITER.MD GUIDELINES START -->
+## Project Documentation (`writer` CLI)
+
+This repository manages its Obsidian project and feature documentation through the `writer` CLI (`writer.md`). Do not edit vault documentation files directly; use `writer` commands so structure, frontmatter, wikilinks, and writing standards stay enforced.
+
+### Orient Before Writing
+- `writer status --plain` — check project status, active features, and unresolved open questions.
+- `writer outline <target> --plain` — inspect headings and line ranges before reading or editing.
+- `writer view <target> --section <Category>` — read only the section you need.
+- `writer rules --plain` — inspect active AST lint rules, thresholds, and prose guidance.
+
+### Update Lifecycle
+- **Start a feature:** `writer feature new <slug> --title \"<Title>\"`
+- **Edit narrative docs safely:** prefer `writer section set <target> --section <Category>` or `writer section append` over full-file `writer write` so existing context is preserved.
+- **Log progress & decisions:** use `writer update add <feature>`, `writer decision add`, and `writer question add|resolve` (with `--promote-decision` when an answer becomes a durable choice).
+- **Document non-trivial fixes:** `writer fix new <slug> --feature <feature>`
+- **Finish a feature:** resolve all feature open questions, then run `writer feature finish <slug> --summary \"<what shipped>\"` (add `--arch-changed` if `01-architecture.md` needs review).
+
+### Writing Standards & Lint Recovery
+- Every `##` and `###` heading must follow `Category | Clear Title`.
+- Open narrative sections with prose (2–5 sentences following Context -> Explanation -> Outcome), not bullet lists.
+- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block or `> [!example]` callout; add prose next to diagrams; use Obsidian callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]`) instead of `**Warning:**`.
+- If a command exits with `LINT_FAILED`, no vault file was modified—fix every reported line/rule using its `hint` and retry, or run `writer check` to verify the whole project.
+<!-- WRITER.MD GUIDELINES END -->
+"
 }

@@ -158,6 +158,7 @@ pub fn init_project(
     let repo_config_path = if link_repo {
         let repo_cfg = RepoConfig {
             project: slug.to_string(),
+            rules: None,
         };
         let toml_text =
             toml::to_string_pretty(&repo_cfg).map_err(|err| WriterError::InvalidConfig {
