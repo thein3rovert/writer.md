@@ -87,6 +87,23 @@ pub enum WriterError {
     #[error("Empty input provided for `{command}`. Pass `--content`, `--file`, or pipe markdown on stdin.")]
     EmptyInput { command: &'static str },
 
+    #[error("Cannot finish feature '{feature}': {count} unresolved open question(s) remain:\n{details}")]
+    UnresolvedOpenQuestions {
+        feature: String,
+        count: usize,
+        details: String,
+    },
+
+    #[error("No open question matching '{query}' was found in {path}.")]
+    QuestionNotFound { query: String, path: PathBuf },
+
+    #[error("Query '{query}' matched multiple open questions in {path}:\n{matches}")]
+    AmbiguousQuestion {
+        query: String,
+        path: PathBuf,
+        matches: String,
+    },
+
     #[error("Command `{command}` is planned for an upcoming task and is not implemented yet.")]
     NotImplemented { command: &'static str },
 }
@@ -113,6 +130,9 @@ impl WriterError {
             Self::AmbiguousSection { .. } => "AMBIGUOUS_SECTION",
             Self::LintFailed { .. } => "LINT_FAILED",
             Self::EmptyInput { .. } => "EMPTY_INPUT",
+            Self::UnresolvedOpenQuestions { .. } => "UNRESOLVED_OPEN_QUESTIONS",
+            Self::QuestionNotFound { .. } => "QUESTION_NOT_FOUND",
+            Self::AmbiguousQuestion { .. } => "AMBIGUOUS_QUESTION",
             Self::NotImplemented { .. } => "NOT_IMPLEMENTED",
         }
     }

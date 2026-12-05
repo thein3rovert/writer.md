@@ -154,6 +154,7 @@ struct ActiveItem {
     start_line: usize,
     own_text: String,
     section_category: String,
+    is_task_item: bool,
 }
 
 pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintReport {
@@ -379,7 +380,13 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
                     start_line: line,
                     own_text: String::new(),
                     section_category: cat,
+                    is_task_item: false,
                 });
+            }
+            Event::TaskListMarker(_) => {
+                if let Some(item) = item_stack.last_mut() {
+                    item.is_task_item = true;
+                }
             }
             Event::End(TagEnd::Item) => {
                 if let Some(item) = item_stack.pop() {
@@ -387,7 +394,8 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
                     if blockquote_depth == 0 {
                         top_list_words += words;
                     }
-                    if !is_bullet_cap_exempt(&item.section_category)
+                    if !item.is_task_item
+                        && !is_bullet_cap_exempt(&item.section_category)
                         && words > config.max_words_per_bullet
                     {
                         push_diag(

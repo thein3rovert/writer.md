@@ -1,0 +1,271 @@
+use assert_cmd::Command;
+use predicates::prelude::*;
+use std::fs;
+use tempfile::TempDir;
+
+fn writer_cmd() -> Command {
+    assert_cmd::cargo::cargo_bin_cmd!("writer")
+}
+
+fn setup_project_with_feature(
+    tmp: &TempDir,
+) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&vault).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+
+    let cfg = tmp.path().join("config.toml");
+    fs::write(
+        &cfg,
+        format!(
+            "vault_path = \"{}\"\nprojects_dir = \"project\"\n",
+            vault.display()
+        ),
+    )
+    .unwrap();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["init", "demo", "--link", "--date", "2026-12-05"])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["feature", "new", "sync-engine", "--date", "2026-12-05"])
+        .assert()
+        .success();
+
+    (vault, cfg, repo)
+}
+
+#[test]
+fn structured_updates_decisions_and_question_promotion_format_cleanly() {
+    let tmp = TempDir::new().unwrap();
+    let (vault, cfg, repo) = setup_project_with_feature(&tmp);
+    let project_dir = vault.join("project").join("demo");
+
+    // Append feature update
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "update",
+            "add",
+            "sync-engine",
+            "--title",
+            "Added Retry Backoff",
+            "--summary",
+            "Added exponential backoff for transient write locks so agents recover automatically. Capped retries at three attempts to keep CLI latency predictable.",
+            "--date",
+            "2026-12-06",
+        ])
+        .assert()
+        .success();
+
+    let updates = fs::read_to_string(
+        project_dir
+            .join("features")
+            .join("sync-engine")
+            .join("updates.md"),
+    )
+    .unwrap();
+    assert!(updates.contains("### 2026-12-06 | Added Retry Backoff"));
+    assert!(updates.contains("exponential backoff"));
+
+    // Add project-level decision
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "decision",
+            "add",
+            "--title",
+            "Use Local Markdown Storage",
+            "--context",
+            "Notes must stay editable directly inside Obsidian without proprietary databases",
+            "--decision",
+            "Store all project state in plain YAML-fronted Markdown files",
+            "--tradeoffs",
+            "Parsing happens on every CLI invocation, which Rust completes in milliseconds",
+            "--date",
+            "2026-12-06",
+        ])
+        .assert()
+        .success();
+
+    // Add and resolve a project question with decision promotion
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "add",
+            "Should strict lint mode block warnings by default?",
+            "--date",
+            "2026-12-06",
+        ])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "resolve",
+            "strict lint mode",
+            "--answer",
+            "Keep warnings non-blocking by default and require --strict to fail on warnings",
+            "--promote-decision",
+            "Default Warning Behavior",
+            "--tradeoffs",
+            "Soft style warnings stay visible without halting agent workflows",
+            "--date",
+            "2026-12-07",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Default Warning Behavior"));
+
+    let decisions = fs::read_to_string(project_dir.join("03-decisions.md")).unwrap();
+    assert!(decisions.contains("### 2026-12-06 | Use Local Markdown Storage"));
+    assert!(decisions.contains("- [x] Should strict lint mode block warnings by default? — Resolved (2026-12-07):"));
+    assert!(decisions.contains("### 2026-12-07 | Default Warning Behavior"));
+
+    // Entire project still passes AST linter cleanly!
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["check"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn feature_finish_blocks_on_open_questions_then_updates_status_and_changelog_atomically() {
+    let tmp = TempDir::new().unwrap();
+    let (vault, cfg, repo) = setup_project_with_feature(&tmp);
+    let project_dir = vault.join("project").join("demo");
+
+    // Add an open question on the feature
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "add",
+            "How should concurrent sync writes lock the folder?",
+            "--feature",
+            "sync-engine",
+            "--date",
+            "2026-12-06",
+        ])
+        .assert()
+        .success();
+
+    let changelog_before = fs::read_to_string(project_dir.join("02-changelog.md")).unwrap();
+
+    // Attempt to finish feature while open question remains -> MUST block with zero changes
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "feature",
+            "finish",
+            "sync-engine",
+            "--summary",
+            "Shipped initial sync engine with deterministic conflict checks",
+            "--date",
+            "2026-12-08",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("UNRESOLVED_OPEN_QUESTIONS"))
+        .stderr(predicate::str::contains("concurrent sync writes"));
+
+    assert_eq!(
+        fs::read_to_string(project_dir.join("02-changelog.md")).unwrap(),
+        changelog_before
+    );
+    let feat_overview_before = fs::read_to_string(
+        project_dir
+            .join("features")
+            .join("sync-engine")
+            .join("overview.md"),
+    )
+    .unwrap();
+    assert!(feat_overview_before.contains("status: in-progress"));
+
+    // Resolve the feature open question
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "resolve",
+            "concurrent sync writes",
+            "--feature",
+            "sync-engine",
+            "--answer",
+            "Use atomic temp-file writes per document so partial files never exist",
+            "--date",
+            "2026-12-07",
+        ])
+        .assert()
+        .success();
+
+    // Now finish feature with --arch-changed
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "feature",
+            "finish",
+            "sync-engine",
+            "--summary",
+            "Shipped the sync engine with atomic writes and verified edge-case recovery",
+            "--arch-changed",
+            "--date",
+            "2026-12-08",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"status\": \"done\""))
+        .stdout(predicate::str::contains(
+            "\"architecture_review_required\": true",
+        ))
+        .stdout(predicate::str::contains("01-architecture.md"));
+
+    // Verify all 3 feature docs are marked done
+    for file in ["overview.md", "implementation.md", "updates.md"] {
+        let content = fs::read_to_string(
+            project_dir.join("features").join("sync-engine").join(file),
+        )
+        .unwrap();
+        assert!(content.contains("status: done"), "{file} not marked done");
+        assert!(content.contains("updated: 2026-12-08"), "{file} date not updated");
+    }
+
+    // Verify 00-overview badge flipped to done
+    let overview = fs::read_to_string(project_dir.join("00-overview.md")).unwrap();
+    assert!(overview.contains("[[features/sync-engine/overview|Sync Engine]] — `done`"));
+
+    // Verify 02-changelog received summary entry
+    let changelog = fs::read_to_string(project_dir.join("02-changelog.md")).unwrap();
+    assert!(changelog.contains("### 2026-12-08 | Feature Completed — Sync Engine"));
+    assert!(changelog.contains("Shipped the sync engine with atomic writes"));
+
+    // Verify entire project passes AST lint check with zero errors
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["check", "--strict"])
+        .assert()
+        .success();
+}

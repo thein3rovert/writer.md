@@ -6,6 +6,10 @@ use crate::editor::{
     SectionEditMode, SectionEditRequest, check_notes, edit_section_validated, write_validated_note,
 };
 use crate::error::{Result, WriterError};
+use crate::lifecycle::{
+    DecisionInput, ResolveQuestionInput, add_decision, add_feature_update, add_question,
+    finish_feature, resolve_question,
+};
 use crate::linter::{LintConfig, LintReport};
 use crate::reader::{
     active_rules, list_feature_files, list_projects, outline_note, read_project_status, view_note,
@@ -148,12 +152,21 @@ pub enum Commands {
         #[arg(long)]
         strict: bool,
     },
-    /// Append a structured entry to feature updates.md
-    Update,
-    /// Record a decision in 03-decisions.md or feature implementation.md
-    Decision,
-    /// Add or resolve open questions
-    Question,
+    /// Append a structured dated entry to feature updates.md
+    Update {
+        #[command(subcommand)]
+        action: UpdateAction,
+    },
+    /// Record a structured decision in 03-decisions.md or feature implementation.md
+    Decision {
+        #[command(subcommand)]
+        action: DecisionAction,
+    },
+    /// Add or resolve open questions (with optional promotion to a decision)
+    Question {
+        #[command(subcommand)]
+        action: QuestionAction,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -190,7 +203,115 @@ pub enum FeatureAction {
         date: Option<String>,
     },
     /// Mark a feature complete and append a summary to 02-changelog.md
-    Finish,
+    Finish {
+        /// Feature slug to mark done
+        slug: String,
+
+        /// Changelog summary describing what shipped
+        #[arg(long)]
+        summary: String,
+
+        /// Flag that 01-architecture.md should be reviewed due to system shape changes
+        #[arg(long)]
+        arch_changed: bool,
+
+        /// Override completion date (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UpdateAction {
+    /// Append a dated update entry to features/<feature>/updates.md
+    Add {
+        /// Feature slug
+        feature: String,
+
+        /// Short title for the update heading
+        #[arg(long)]
+        title: String,
+
+        /// Summary prose explaining what changed and why
+        #[arg(long)]
+        summary: String,
+
+        /// Override date (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DecisionAction {
+    /// Record a structured decision in 03-decisions.md (or feature implementation.md with --feature)
+    Add {
+        /// Short title for the decision
+        #[arg(long)]
+        title: String,
+
+        /// Context / problem behind the decision
+        #[arg(long)]
+        context: String,
+
+        /// Chosen decision and rationale
+        #[arg(long)]
+        decision: String,
+
+        /// Optional trade-offs or consequences
+        #[arg(long)]
+        tradeoffs: Option<String>,
+
+        /// Target a specific feature's implementation.md instead of project 03-decisions.md
+        #[arg(long)]
+        feature: Option<String>,
+
+        /// Override date (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum QuestionAction {
+    /// Add an open question to 03-decisions.md (or feature implementation.md with --feature)
+    Add {
+        /// Question text
+        text: String,
+
+        /// Target a specific feature's implementation.md instead of project 03-decisions.md
+        #[arg(long)]
+        feature: Option<String>,
+
+        /// Override date (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
+    /// Mark an open question resolved and optionally promote it to a decision record
+    Resolve {
+        /// Substring or exact text identifying the open question
+        query: String,
+
+        /// Resolution answer
+        #[arg(long)]
+        answer: String,
+
+        /// Target a specific feature's implementation.md instead of project 03-decisions.md
+        #[arg(long)]
+        feature: Option<String>,
+
+        /// Optional decision title to also record under Decisions
+        #[arg(long)]
+        promote_decision: Option<String>,
+
+        /// Optional trade-offs when promoting to a decision
+        #[arg(long)]
+        tradeoffs: Option<String>,
+
+        /// Override date (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -389,9 +510,15 @@ pub fn run(cli: Cli) -> Result<()> {
             cli.json,
             cli.plain,
         ),
-        Commands::Update => Err(WriterError::NotImplemented { command: "update" }),
-        Commands::Decision => Err(WriterError::NotImplemented { command: "decision" }),
-        Commands::Question => Err(WriterError::NotImplemented { command: "question" }),
+        Commands::Update { action } => {
+            run_update(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
+        }
+        Commands::Decision { action } => {
+            run_decision(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
+        }
+        Commands::Question { action } => {
+            run_question(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
+        }
     }
 }
 
@@ -922,9 +1049,194 @@ fn run_feature(
             }
             Ok(())
         }
-        FeatureAction::Finish => Err(WriterError::NotImplemented {
-            command: "feature finish",
-        }),
+        FeatureAction::Finish {
+            slug,
+            summary,
+            arch_changed,
+            date,
+        } => {
+            let cwd = current_dir()?;
+            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let (project_slug, project_dir) = ctx.require_project()?;
+            let resolved_date = resolve_date(date.as_deref())?;
+            let lint_cfg = LintConfig::default();
+
+            let result = finish_feature(
+                project_dir,
+                project_slug,
+                &slug,
+                &summary,
+                arch_changed,
+                &resolved_date,
+                &lint_cfg,
+            )?;
+
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            } else {
+                println!(
+                    "Finished feature '{}' in project '{}' -> status: {}",
+                    result.feature,
+                    result.project,
+                    result.status.as_str()
+                );
+                println!("  changelog: {}", result.changelog_entry);
+                for f in &result.updated_files {
+                    println!("  updated:   {f}");
+                }
+                if let Some(note) = &result.architecture_note {
+                    println!("  WARNING:   {note}");
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_update(
+    action: UpdateAction,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    match action {
+        UpdateAction::Add {
+            feature,
+            title,
+            summary,
+            date,
+        } => {
+            let cwd = current_dir()?;
+            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let (_, project_dir) = ctx.require_project()?;
+            let resolved_date = resolve_date(date.as_deref())?;
+            let lint_cfg = LintConfig::default();
+
+            let result = add_feature_update(
+                project_dir,
+                &feature,
+                &title,
+                &summary,
+                &resolved_date,
+                &lint_cfg,
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            } else {
+                println!("Appended update '{}' to {}", result.heading, result.relative_path);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_decision(
+    action: DecisionAction,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    match action {
+        DecisionAction::Add {
+            title,
+            context,
+            decision,
+            tradeoffs,
+            feature,
+            date,
+        } => {
+            let cwd = current_dir()?;
+            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let (_, project_dir) = ctx.require_project()?;
+            let resolved_date = resolve_date(date.as_deref())?;
+            let lint_cfg = LintConfig::default();
+
+            let result = add_decision(
+                project_dir,
+                &DecisionInput {
+                    title: &title,
+                    context: &context,
+                    decision: &decision,
+                    tradeoffs: tradeoffs.as_deref(),
+                    feature: feature.as_deref(),
+                    date: &resolved_date,
+                },
+                &lint_cfg,
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            } else {
+                println!(
+                    "Recorded decision '{}' in {}",
+                    result.heading, result.relative_path
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_question(
+    action: QuestionAction,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    let cwd = current_dir()?;
+    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let (_, project_dir) = ctx.require_project()?;
+    let lint_cfg = LintConfig::default();
+
+    match action {
+        QuestionAction::Add {
+            text,
+            feature,
+            date,
+        } => {
+            let resolved_date = resolve_date(date.as_deref())?;
+            let result =
+                add_question(project_dir, &text, feature.as_deref(), &resolved_date, &lint_cfg)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            } else {
+                println!("Added open question to {}: {}", result.relative_path, result.question);
+            }
+            Ok(())
+        }
+        QuestionAction::Resolve {
+            query,
+            answer,
+            feature,
+            promote_decision,
+            tradeoffs,
+            date,
+        } => {
+            let resolved_date = resolve_date(date.as_deref())?;
+            let result = resolve_question(
+                project_dir,
+                &ResolveQuestionInput {
+                    query: &query,
+                    answer: &answer,
+                    feature: feature.as_deref(),
+                    promote_decision_title: promote_decision.as_deref(),
+                    tradeoffs: tradeoffs.as_deref(),
+                    date: &resolved_date,
+                },
+                &lint_cfg,
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            } else {
+                println!(
+                    "Resolved question in {}: {}",
+                    result.relative_path, result.resolved_question
+                );
+                if let Some(promoted) = &result.promoted_decision {
+                    println!("  promoted decision: {}", promoted.heading);
+                }
+            }
+            Ok(())
+        }
     }
 }
 
