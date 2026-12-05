@@ -4,6 +4,8 @@ Agent-first Rust CLI (`writer`) for managing standardized Markdown project and f
 
 Every mutating command validates the full document through a deterministic `pulldown-cmark` Markdown AST linter before writing to disk—so AI agents get line-level fix hints instead of writing messy, inconsistent notes.
 
+![writer CLI](assets/writer-cli.png)
+
 ## Install
 
 Requires Rust (`cargo`):
@@ -55,39 +57,6 @@ writer init my-app --adopt --link
         ├── overview.md
         ├── implementation.md
         └── updates.md
-```
-
-## CLI Reference
-
-```text
-Usage: writer [OPTIONS] <COMMAND>
-
-Commands:
-  config        View or update global knowledge base configuration and inspect project resolution
-  init          Initialize a new project in your Markdown knowledge base (and optionally .writer.toml)
-  status        Show project status, feature statuses, and unresolved open questions
-  list          List projects, features, fixes, or notes
-  view          View a note or a single targeted heading section
-  outline       Show heading hierarchy and line ranges for a note without printing body content
-  rules         Print active writing rules, lint thresholds, prose guidance, and doc schemas for agents
-  feature       Manage feature folders and status lifecycle transitions
-  fix           Create or list dated bug/issue fix notes
-  write         Write a full note after passing Markdown AST lint checks
-  section       Set or append a targeted heading section after passing lint checks
-  check         Run the Markdown AST linter against a note, feature, or entire project
-  update        Append a structured dated entry to feature updates.md
-  decision      Record a structured decision in 03-decisions.md or feature implementation.md
-  question      Add or resolve open questions (with optional promotion to a decision)
-  instructions  Print or apply the fenced agent workflow guide for AGENTS.md or skills
-  help          Print this message or the help of the given subcommand(s)
-
-Options:
-  -p, --project <PROJECT>  Target project slug (overrides .writer.toml auto-detection)
-  -c, --config <CONFIG>    Path to global config.toml (overrides WRITER_MD_CONFIG and OS default)
-      --json               Emit machine-readable JSON output
-      --plain              Emit compact plain-text output (agent-friendly)
-  -h, --help               Print help
-  -V, --version            Print version
 ```
 
 ## Core Commands
