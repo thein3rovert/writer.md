@@ -5,7 +5,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum WriterError {
     #[error(
-        "Global config not found at {path}.\nRun `writer config set --vault <vault-path>` or set `WRITER_MD_CONFIG` to an existing config file."
+        "Global config not found at {path}.\nRun `writer config set --vault <path>` (or `--kb <path>`) or set `WRITER_MD_CONFIG` to an existing config file."
     )]
     MissingGlobalConfig { path: PathBuf },
 

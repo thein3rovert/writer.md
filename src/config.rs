@@ -12,6 +12,7 @@ pub const DEFAULT_PROJECTS_DIR: &str = "project";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GlobalConfig {
+    #[serde(alias = "kb_path", alias = "root_path")]
     pub vault_path: String,
     #[serde(default = "default_projects_dir")]
     pub projects_dir: String,

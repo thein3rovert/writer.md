@@ -253,7 +253,7 @@ Document each core component, why it exists as a separate boundary, and how it i
 Walk through a typical end-to-end execution path from entry point to persistence or output. If you add a Mermaid diagram here, keep an explanatory paragraph directly before or after it.\n\n\
 ## Boundaries | External Dependencies\n\n\
 > External services, filesystems, APIs, and contracts this system relies on.\n\n\
-Capture external integrations, configuration files, and failure boundaries. Highlight operational risks using Obsidian `[!warning]` or `[!important]` callouts where helpful.\n"
+Capture external integrations, configuration files, and failure boundaries. Highlight operational risks using `[!warning]` or `[!important]` callouts where helpful.\n"
     )
 }
 

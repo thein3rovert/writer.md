@@ -2,7 +2,7 @@
 name = "writer-md"
 version = "0.1.0"
 edition = "2024"
-description = "Agent-first Rust CLI for managing standardized project and feature documentation in Obsidian"
+description = "Agent-first Rust CLI for managing standardized Markdown project and feature documentation across any Markdown knowledge base"
 
 [lib]
 name = "writer_md"

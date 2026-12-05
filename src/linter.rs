@@ -41,6 +41,27 @@ impl ExampleCollapseMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExampleStyle {
+    /// Accept fenced code blocks, collapsible `[!example]-` callouts, or standard `<details><summary>` blocks.
+    Any,
+    /// Require fenced code blocks or collapsible `[!example]-` callouts (do not count `<details>`).
+    Callout,
+    /// Require fenced code blocks or universal `<details><summary>` blocks (do not count callouts).
+    Details,
+}
+
+impl ExampleStyle {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Callout => "callout",
+            Self::Details => "details",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct LintConfig {
@@ -58,6 +79,7 @@ pub struct LintConfig {
 
     pub approved_callouts: Vec<String>,
     pub example_collapse_mode: ExampleCollapseMode,
+    pub example_style: ExampleStyle,
     pub diagram_languages: Vec<String>,
     pub max_bullets_per_list: usize,
     pub max_bullet_nesting: usize,
@@ -89,6 +111,7 @@ impl Default for LintConfig {
                 "example".to_string(),
             ],
             example_collapse_mode: ExampleCollapseMode::Collapsed,
+            example_style: ExampleStyle::Any,
             diagram_languages: vec![
                 "mermaid".to_string(),
                 "d2".to_string(),
@@ -125,6 +148,7 @@ pub struct LintRuleOverrides {
 
     pub approved_callouts: Option<Vec<String>>,
     pub example_collapse_mode: Option<ExampleCollapseMode>,
+    pub example_style: Option<ExampleStyle>,
     pub diagram_languages: Option<Vec<String>>,
     pub max_bullets_per_list: Option<usize>,
     pub max_bullet_nesting: Option<usize>,
@@ -174,6 +198,9 @@ impl LintConfig {
         }
         if let Some(v) = overrides.example_collapse_mode {
             self.example_collapse_mode = v;
+        }
+        if let Some(v) = overrides.example_style {
+            self.example_style = v;
         }
         if let Some(ref v) = overrides.diagram_languages {
             self.diagram_languages = v.clone();
@@ -268,6 +295,7 @@ enum SectionBlock {
         language: Option<String>,
         line: usize,
     },
+    CollapsibleDetails,
     List {
         line: usize,
         word_count: usize,
@@ -339,6 +367,7 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
     let mut in_code_block = false;
     let mut code_block_lang: Option<String> = None;
     let mut code_block_line: usize = 0;
+    let mut details_depth: usize = 0;
 
     let current_section_category = |sections: &[SectionGroup]| -> String {
         sections
@@ -424,10 +453,10 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
                                 let (msg, hint) = match config.example_collapse_mode {
                                     ExampleCollapseMode::Collapsed => (
                                         "Example callout must be collapsed by default (`> [!example]- <Title>`).".to_string(),
-                                        "Add `-` right after `[!example]` (e.g. `> [!example]- Starter Example`) so examples toggle open cleanly in Obsidian.".to_string(),
+                                        "Add `-` right after `[!example]` (e.g. `> [!example]- Starter Example`) so examples toggle open cleanly in Markdown viewers that support callouts, or use `<details><summary>...</summary></details>`.".to_string(),
                                     ),
                                     ExampleCollapseMode::Any => (
-                                        "Example callout must use collapsible Obsidian syntax (`[!example]-` or `[!example]+`).".to_string(),
+                                        "Example callout must use collapsible callout syntax (`[!example]-` or `[!example]+`).".to_string(),
                                         "Add `-` (collapsed) or `+` (expanded) right after `[!example]` (e.g. `> [!example]- Starter Example`).".to_string(),
                                     ),
                                 };
@@ -592,7 +621,11 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
                 }
             }
             Event::Start(Tag::Paragraph) => {
-                if blockquote_depth == 0 && list_stack.is_empty() && heading_state.is_none() {
+                if blockquote_depth == 0
+                    && details_depth == 0
+                    && list_stack.is_empty()
+                    && heading_state.is_none()
+                {
                     para_active = true;
                     para_line = line;
                     para_text.clear();
@@ -674,6 +707,23 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
                     // Replace inline code with a placeholder word so dots in `foo.rs` or `writer.md`
                     // never get miscounted as sentence boundaries!
                     para_sentence_text.push_str("code");
+                }
+            }
+            Event::Html(html) | Event::InlineHtml(html) => {
+                let lower = html.to_ascii_lowercase();
+                if lower.contains("<details") {
+                    if details_depth == 0
+                        && list_stack.is_empty()
+                        && blockquote_depth == 0
+                        && let Some(sec) = sections.last_mut()
+                    {
+                        sec.blocks.push(SectionBlock::CollapsibleDetails);
+                    }
+                    if !lower.contains("</details>") {
+                        details_depth += 1;
+                    }
+                } else if lower.contains("</details>") {
+                    details_depth = details_depth.saturating_sub(1);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
@@ -958,10 +1008,26 @@ fn check_section_rules(
             SectionBlock::BlockQuote {
                 callout_kind: Some(kind),
                 ..
-            } => kind.eq_ignore_ascii_case("example"),
+            } if kind.eq_ignore_ascii_case("example") => {
+                matches!(config.example_style, ExampleStyle::Any | ExampleStyle::Callout)
+            }
+            SectionBlock::CollapsibleDetails => {
+                matches!(config.example_style, ExampleStyle::Any | ExampleStyle::Details)
+            }
             _ => false,
         });
         if !has_example {
+            let hint = match config.example_style {
+                ExampleStyle::Any => {
+                    "Add a fenced code block, a collapsible `> [!example]- <Title>` callout, or a `<details><summary>...</summary></details>` block demonstrating this concept or usage."
+                }
+                ExampleStyle::Callout => {
+                    "Add a fenced code block or a collapsible `> [!example]- <Title>` callout demonstrating this concept or usage."
+                }
+                ExampleStyle::Details => {
+                    "Add a fenced code block or a `<details><summary>...</summary></details>` block demonstrating this concept or usage."
+                }
+            };
             push_diag(
                 diagnostics,
                 file,
@@ -972,8 +1038,7 @@ fn check_section_rules(
                     "Section `## {}` requires at least one concrete example.",
                     sec.heading
                 ),
-                "Add a fenced code block or a collapsible Obsidian `> [!example]- <Title>` callout demonstrating this concept or usage."
-                    .to_string(),
+                hint.to_string(),
             );
         }
     }
@@ -1000,9 +1065,9 @@ fn check_section_rules(
                         "callout-types",
                         config.callout_types,
                         format!(
-                            "Plain bold callout hack `**{label}:**` used instead of an Obsidian callout."
+                            "Plain bold callout hack `**{label}:**` used instead of a structured callout."
                         ),
-                        format!("Replace `**{label}:**` with an Obsidian callout block (`> [!{lower}]`)."),
+                        format!("Replace `**{label}:**` with a structured callout block (`> [!{lower}]`)."),
                     );
                 } else {
                     let sentences = count_sentences(raw_text_for_sentences);
@@ -1061,7 +1126,7 @@ fn check_section_rules(
                     }
                 }
             }
-            SectionBlock::SubHeading | SectionBlock::Other => {}
+            SectionBlock::SubHeading | SectionBlock::CollapsibleDetails | SectionBlock::Other => {}
         }
     }
 
@@ -1667,5 +1732,72 @@ ansible-playbook site.yml -vv
             &any_mode_cfg,
         );
         assert_eq!(expanded_any.diagnostics, Vec::new());
+    }
+
+    #[test]
+    fn supports_standard_markdown_details_summary_examples_and_example_style_override() {
+        let details_doc = "\
+---
+title: Verbosity — Overview
+type: feature-overview
+project: demo
+feature: verbosity
+status: in-progress
+created: 2026-12-05
+updated: 2026-12-05
+tags:
+  - demo
+---
+
+# Verbosity — Overview
+
+## Overview | Purpose & Scope
+
+Debug messages should define a verbosity level appropriate for the message. Filtering verbose output keeps production logs readable and focused.
+
+## Concepts | Key Terms & Examples
+
+Verbosity controls when diagnostic messages print during runs. Defining levels explicitly separates troubleshooting detail from normal status output.
+
+<details>
+<summary>Example: Debug Message Verbosity</summary>
+
+Debug messages help during development while staying quiet in production runs.
+
+</details>
+
+## Usage | How It Works
+
+Pass the verbose flag when debugging a failing task so diagnostic messages appear. Normal runs omit that flag to keep logs clean.
+
+```bash
+my-cli run --verbose
+```
+";
+
+        // Default `example_style = Any` accepts standard Markdown `<details><summary>` blocks
+        let report_any = lint_markdown(
+            "features/verbosity/overview.md",
+            details_doc,
+            &LintConfig::default(),
+        );
+        assert_eq!(report_any.diagnostics, Vec::new());
+
+        // `example_style = Callout` rejects `<details>` when no callout/code block is present
+        let callout_only = LintConfig {
+            example_style: ExampleStyle::Callout,
+            ..Default::default()
+        };
+        let report_callout = lint_markdown(
+            "features/verbosity/overview.md",
+            details_doc,
+            &callout_only,
+        );
+        assert!(
+            report_callout
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "require-examples")
+        );
     }
 }

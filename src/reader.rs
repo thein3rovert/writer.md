@@ -386,7 +386,10 @@ pub fn active_rules(cfg: &LintConfig) -> RulesDocument {
         LintRuleSpec {
             id: "require-examples",
             severity: cfg.require_examples.as_str().to_string(),
-            threshold: ">= 1 fenced code block or collapsible [!example]- callout".to_string(),
+            threshold: format!(
+                ">= 1 fenced code block, collapsible [!example]- callout, or <details> block (style: {})",
+                cfg.example_style.as_str()
+            ),
             description: "Concept/definition and usage sections must pair explanations with at least one concrete example.",
         },
         LintRuleSpec {
@@ -460,7 +463,7 @@ pub fn agent_instructions() -> &'static str {
 <!-- WRITER.MD GUIDELINES START -->
 ## Project Documentation (`writer` CLI)
 
-This repository manages its Obsidian project and feature documentation through the `writer` CLI (`writer.md`). Do not edit vault documentation files directly; use `writer` commands so structure, frontmatter, wikilinks, and writing standards stay enforced.
+This repository manages its Markdown knowledge base documentation through the `writer` CLI (`writer.md`), compatible with Obsidian, VS Code, Logseq, Foam, GitHub, MkDocs, and any Markdown tool. Do not edit knowledge base documentation files directly; use `writer` commands so structure, frontmatter, links, and writing standards stay enforced.
 
 ### Orient Before Writing
 - `writer status --plain` — check project status, active features, and unresolved open questions.
@@ -478,8 +481,8 @@ This repository manages its Obsidian project and feature documentation through t
 ### Writing Standards & Lint Recovery
 - Every `##` and `###` heading must follow `Category | Clear Title`.
 - Open narrative sections with prose (2–5 sentences following Context -> Explanation -> Outcome), not bullet lists.
-- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block or collapsible `> [!example]- <Title>` callout; add prose next to diagrams; use callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]-`) instead of `**Warning:**`.
-- If a command exits with `LINT_FAILED`, no vault file was modified—fix every reported line/rule using its `hint` and retry, or run `writer check` to verify the whole project.
+- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block, collapsible `> [!example]- <Title>` callout, or `<details><summary>...</summary></details>` block; add prose next to diagrams; use structured callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]-`) instead of `**Warning:**`.
+- If a command exits with `LINT_FAILED`, no file was modified—fix every reported line/rule using its `hint` and retry, or run `writer check` to verify the whole project.
 <!-- WRITER.MD GUIDELINES END -->
 "
 }

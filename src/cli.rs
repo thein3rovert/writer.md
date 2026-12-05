@@ -30,7 +30,7 @@ use std::str::FromStr;
 #[command(
     name = "writer",
     version,
-    about = "writer.md — Agent-first CLI for standardized project and feature docs in Obsidian",
+    about = "writer.md — Agent-first CLI for standardized Markdown project and feature docs (Obsidian, VS Code, Logseq, GitHub, MkDocs, or any Markdown tool)",
     long_about = None
 )]
 pub struct Cli {
@@ -56,12 +56,12 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// View or update global vault configuration and inspect project resolution
+    /// View or update global knowledge base configuration and inspect project resolution
     Config {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// Initialize a new project in the Obsidian vault (and optionally .writer.toml)
+    /// Initialize a new project in your Markdown knowledge base (and optionally .writer.toml)
     Init {
         /// Project slug (falls back to --project if omitted)
         slug: Option<String>,
@@ -182,13 +182,13 @@ pub enum Commands {
 pub enum ConfigAction {
     /// Print the global config file path
     Path,
-    /// Set global Obsidian vault path and projects directory
+    /// Set global Markdown knowledge base / vault path and projects directory
     Set {
-        /// Absolute or tilde path to your Obsidian vault
-        #[arg(long)]
+        /// Absolute or tilde path to your Markdown knowledge base root (alias: --kb, --root)
+        #[arg(long, alias = "kb", alias = "root")]
         vault: String,
 
-        /// Vault-relative directory where project folders live
+        /// Knowledge-base-relative directory where project folders live
         #[arg(long, default_value = DEFAULT_PROJECTS_DIR)]
         projects_dir: String,
     },

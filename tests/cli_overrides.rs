@@ -253,4 +253,65 @@ fn collapsible_examples_rule_and_toml_override_work_end_to_end() {
         ])
         .assert()
         .success();
+
+    // Standard Markdown `<details><summary>` example works out of the box too
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "section",
+            "set",
+            "feature:verbosity/overview",
+            "--section",
+            "Concepts",
+            "--content",
+            "Verbosity filters noisy logs. Set an explicit level per debug task.\n\n<details>\n<summary>Debug Verbosity</summary>\n\nUniversal collapsible Markdown example.\n\n</details>",
+        ])
+        .assert()
+        .success();
+}
+
+#[test]
+fn supports_tool_agnostic_kb_flag_and_kb_path_config_key() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = tmp.path().join("config.toml");
+
+    // `--kb` alias works identically to `--vault`
+    writer_cmd()
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["config", "set", "--kb", "/notes/kb", "--projects-dir", "projects"])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["config", "show", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"projects_root\": \"/notes/kb/projects\""));
+
+    // Hand-written `kb_path` key in config.toml is accepted cleanly
+    let kb_cfg = tmp.path().join("kb-config.toml");
+    fs::write(&kb_cfg, "kb_path = \"/docs/markdown-kb\"\nprojects_dir = \"project\"\n").unwrap();
+    writer_cmd()
+        .env("WRITER_MD_CONFIG", &kb_cfg)
+        .args(["config", "show", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\"projects_root\": \"/docs/markdown-kb/project\"",
+        ));
+
+    // `--help` and `instructions` reflect Markdown-first tool-agnostic framing
+    writer_cmd()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("any Markdown tool"));
+
+    writer_cmd()
+        .arg("instructions")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("<details><summary>"));
 }
