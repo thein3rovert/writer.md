@@ -79,6 +79,31 @@ impl DocType {
             Self::FeatureUpdates => &["Updates | Feature History"],
         }
     }
+
+    pub fn is_feature_doc(&self) -> bool {
+        matches!(
+            self,
+            Self::FeatureOverview | Self::FeatureImplementation | Self::FeatureUpdates
+        )
+    }
+}
+
+impl FromStr for DocType {
+    type Err = ();
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "project-overview" => Ok(Self::ProjectOverview),
+            "architecture" => Ok(Self::Architecture),
+            "changelog" => Ok(Self::Changelog),
+            "decisions" => Ok(Self::Decisions),
+            "fix" => Ok(Self::Fix),
+            "feature-overview" => Ok(Self::FeatureOverview),
+            "feature-implementation" => Ok(Self::FeatureImplementation),
+            "feature-updates" => Ok(Self::FeatureUpdates),
+            _ => Err(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

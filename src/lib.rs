@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod config;
 pub mod error;
+pub mod linter;
 pub mod markdown;
 pub mod reader;
 pub mod scaffold;
