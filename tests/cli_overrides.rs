@@ -166,3 +166,91 @@ fn instructions_command_outputs_copy_ready_agent_workflow_contract() {
         .success()
         .stdout(predicate::str::contains("\"instructions\""));
 }
+
+#[test]
+fn collapsible_examples_rule_and_toml_override_work_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&vault).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+
+    let cfg = tmp.path().join("config.toml");
+    fs::write(
+        &cfg,
+        format!(
+            "vault_path = \"{}\"\nprojects_dir = \"project\"\n",
+            vault.display()
+        ),
+    )
+    .unwrap();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["init", "demo", "--link", "--date", "2026-12-05"])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["feature", "new", "verbosity", "--date", "2026-12-05"])
+        .assert()
+        .success();
+
+    // Non-collapsible `[!example]` is rejected
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "section",
+            "set",
+            "feature:verbosity/overview",
+            "--section",
+            "Concepts",
+            "--content",
+            "Verbosity filters noisy logs. Set an explicit level per debug task.\n\n> [!example] Not Collapsible\n> Missing minus sign.",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("collapsible-examples"));
+
+    // Collapsible `[!example]-` succeeds
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "section",
+            "set",
+            "feature:verbosity/overview",
+            "--section",
+            "Concepts",
+            "--content",
+            "Verbosity filters noisy logs. Set an explicit level per debug task.\n\n> [!example]- Debug Verbosity\n> Collapsed cleanly by default.",
+        ])
+        .assert()
+        .success();
+
+    // Override mode to `any` in `.writer.toml` so `[!example]+` passes too
+    fs::write(
+        repo.join(".writer.toml"),
+        "project = \"demo\"\n\n[rules]\nexample_collapse_mode = \"any\"\n",
+    )
+    .unwrap();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "section",
+            "set",
+            "feature:verbosity/overview",
+            "--section",
+            "Concepts",
+            "--content",
+            "Verbosity filters noisy logs. Set an explicit level per debug task.\n\n> [!example]+ Expanded Example\n> Allowed under any mode.",
+        ])
+        .assert()
+        .success();
+}

@@ -93,7 +93,7 @@ fn section_set_and_append_preserve_unrelated_sections_and_frontmatter() {
     assert!(updated.contains("updated: 2026-12-09"));
     assert!(updated.contains("Tokens are signed with Ed25519"));
     assert!(updated.contains("## Concepts | Key Terms & Examples"));
-    assert!(updated.contains("> [!example] Starter Example"));
+    assert!(updated.contains("> [!example]- Starter Example"));
     assert!(updated.contains("> [!tip] Local Testing"));
 }
 

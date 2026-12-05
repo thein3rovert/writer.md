@@ -366,7 +366,16 @@ pub fn active_rules(cfg: &LintConfig) -> RulesDocument {
             id: "callout-types",
             severity: cfg.callout_types.as_str().to_string(),
             threshold: callouts,
-            description: "Restricts Obsidian callouts to approved types and flags plain bold hacks like `**Warning:**` or `**Note:**`.",
+            description: "Restricts callouts to approved types and flags plain bold hacks like `**Warning:**` or `**Note:**`.",
+        },
+        LintRuleSpec {
+            id: "collapsible-examples",
+            severity: cfg.collapsible_examples.as_str().to_string(),
+            threshold: format!(
+                "Example callouts use collapsible syntax (mode: {})",
+                cfg.example_collapse_mode.as_str()
+            ),
+            description: "Requires `[!example]` callouts to be collapsible (`> [!example]- <Title>` collapsed by default) so notes stay scannable.",
         },
         LintRuleSpec {
             id: "prose-first",
@@ -377,7 +386,7 @@ pub fn active_rules(cfg: &LintConfig) -> RulesDocument {
         LintRuleSpec {
             id: "require-examples",
             severity: cfg.require_examples.as_str().to_string(),
-            threshold: ">= 1 fenced code block or [!example] callout".to_string(),
+            threshold: ">= 1 fenced code block or collapsible [!example]- callout".to_string(),
             description: "Concept/definition and usage sections must pair explanations with at least one concrete example.",
         },
         LintRuleSpec {
@@ -469,7 +478,7 @@ This repository manages its Obsidian project and feature documentation through t
 ### Writing Standards & Lint Recovery
 - Every `##` and `###` heading must follow `Category | Clear Title`.
 - Open narrative sections with prose (2–5 sentences following Context -> Explanation -> Outcome), not bullet lists.
-- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block or `> [!example]` callout; add prose next to diagrams; use Obsidian callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]`) instead of `**Warning:**`.
+- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block or collapsible `> [!example]- <Title>` callout; add prose next to diagrams; use callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]-`) instead of `**Warning:**`.
 - If a command exits with `LINT_FAILED`, no vault file was modified—fix every reported line/rule using its `hint` and retry, or run `writer check` to verify the whole project.
 <!-- WRITER.MD GUIDELINES END -->
 "

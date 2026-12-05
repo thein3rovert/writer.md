@@ -23,6 +23,24 @@ impl Severity {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExampleCollapseMode {
+    /// Example callouts must be collapsed by default (`[!example]-`).
+    Collapsed,
+    /// Example callouts must be collapsible (`[!example]-` or `[!example]+`).
+    Any,
+}
+
+impl ExampleCollapseMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Collapsed => "collapsed",
+            Self::Any => "any",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct LintConfig {
@@ -30,6 +48,7 @@ pub struct LintConfig {
     pub required_sections: Severity,
     pub heading_format: Severity,
     pub callout_types: Severity,
+    pub collapsible_examples: Severity,
     pub prose_first: Severity,
     pub require_examples: Severity,
     pub diagram_context: Severity,
@@ -38,6 +57,7 @@ pub struct LintConfig {
     pub section_length: Severity,
 
     pub approved_callouts: Vec<String>,
+    pub example_collapse_mode: ExampleCollapseMode,
     pub diagram_languages: Vec<String>,
     pub max_bullets_per_list: usize,
     pub max_bullet_nesting: usize,
@@ -54,6 +74,7 @@ impl Default for LintConfig {
             required_sections: Severity::Error,
             heading_format: Severity::Error,
             callout_types: Severity::Error,
+            collapsible_examples: Severity::Error,
             prose_first: Severity::Error,
             require_examples: Severity::Error,
             diagram_context: Severity::Error,
@@ -67,6 +88,7 @@ impl Default for LintConfig {
                 "important".to_string(),
                 "example".to_string(),
             ],
+            example_collapse_mode: ExampleCollapseMode::Collapsed,
             diagram_languages: vec![
                 "mermaid".to_string(),
                 "d2".to_string(),
@@ -93,6 +115,7 @@ pub struct LintRuleOverrides {
     pub required_sections: Option<Severity>,
     pub heading_format: Option<Severity>,
     pub callout_types: Option<Severity>,
+    pub collapsible_examples: Option<Severity>,
     pub prose_first: Option<Severity>,
     pub require_examples: Option<Severity>,
     pub diagram_context: Option<Severity>,
@@ -101,6 +124,7 @@ pub struct LintRuleOverrides {
     pub section_length: Option<Severity>,
 
     pub approved_callouts: Option<Vec<String>>,
+    pub example_collapse_mode: Option<ExampleCollapseMode>,
     pub diagram_languages: Option<Vec<String>>,
     pub max_bullets_per_list: Option<usize>,
     pub max_bullet_nesting: Option<usize>,
@@ -124,6 +148,9 @@ impl LintConfig {
         if let Some(v) = overrides.callout_types {
             self.callout_types = v;
         }
+        if let Some(v) = overrides.collapsible_examples {
+            self.collapsible_examples = v;
+        }
         if let Some(v) = overrides.prose_first {
             self.prose_first = v;
         }
@@ -144,6 +171,9 @@ impl LintConfig {
         }
         if let Some(ref v) = overrides.approved_callouts {
             self.approved_callouts = v.clone();
+        }
+        if let Some(v) = overrides.example_collapse_mode {
+            self.example_collapse_mode = v;
         }
         if let Some(ref v) = overrides.diagram_languages {
             self.diagram_languages = v.clone();
@@ -352,39 +382,73 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
             Event::End(TagEnd::BlockQuote(_)) => {
                 blockquote_depth = blockquote_depth.saturating_sub(1);
                 if blockquote_depth == 0 {
-                    let callout_kind = parse_obsidian_callout_kind(&blockquote_text);
+                    let callout = parse_obsidian_callout(&blockquote_text);
                     let word_count = count_words(&blockquote_text);
 
-                    if let Some(kind) = &callout_kind
-                        && !config
+                    if let Some((kind, collapse)) = &callout {
+                        if !config
                             .approved_callouts
                             .iter()
                             .any(|allowed| allowed.eq_ignore_ascii_case(kind))
-                    {
-                        push_diag(
-                            &mut diagnostics,
-                            file,
-                            blockquote_start_line,
-                            "callout-types",
-                            config.callout_types,
-                            format!("Unapproved Obsidian callout type `[!{kind}]`."),
-                            format!(
-                                "Use one of the approved callout types: {}.",
-                                config
-                                    .approved_callouts
-                                    .iter()
-                                    .map(|c| format!("[!{c}]"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                        );
+                        {
+                            push_diag(
+                                &mut diagnostics,
+                                file,
+                                blockquote_start_line,
+                                "callout-types",
+                                config.callout_types,
+                                format!("Unapproved Obsidian callout type `[!{kind}]`."),
+                                format!(
+                                    "Use one of the approved callout types: {}.",
+                                    config
+                                        .approved_callouts
+                                        .iter()
+                                        .map(|c| format!("[!{c}]"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ),
+                            );
+                        } else if kind.eq_ignore_ascii_case("example") {
+                            let valid_collapse = match config.example_collapse_mode {
+                                ExampleCollapseMode::Collapsed => {
+                                    *collapse == CalloutCollapse::Collapsed
+                                }
+                                ExampleCollapseMode::Any => {
+                                    matches!(
+                                        collapse,
+                                        CalloutCollapse::Collapsed | CalloutCollapse::Expanded
+                                    )
+                                }
+                            };
+                            if !valid_collapse {
+                                let (msg, hint) = match config.example_collapse_mode {
+                                    ExampleCollapseMode::Collapsed => (
+                                        "Example callout must be collapsed by default (`> [!example]- <Title>`).".to_string(),
+                                        "Add `-` right after `[!example]` (e.g. `> [!example]- Starter Example`) so examples toggle open cleanly in Obsidian.".to_string(),
+                                    ),
+                                    ExampleCollapseMode::Any => (
+                                        "Example callout must use collapsible Obsidian syntax (`[!example]-` or `[!example]+`).".to_string(),
+                                        "Add `-` (collapsed) or `+` (expanded) right after `[!example]` (e.g. `> [!example]- Starter Example`).".to_string(),
+                                    ),
+                                };
+                                push_diag(
+                                    &mut diagnostics,
+                                    file,
+                                    blockquote_start_line,
+                                    "collapsible-examples",
+                                    config.collapsible_examples,
+                                    msg,
+                                    hint,
+                                );
+                            }
+                        }
                     }
 
                     if list_stack.is_empty()
                         && let Some(sec) = sections.last_mut()
                     {
                         sec.blocks.push(SectionBlock::BlockQuote {
-                            callout_kind,
+                            callout_kind: callout.map(|(k, _)| k),
                             word_count,
                         });
                     }
@@ -908,7 +972,7 @@ fn check_section_rules(
                     "Section `## {}` requires at least one concrete example.",
                     sec.heading
                 ),
-                "Add a fenced code block or an Obsidian `> [!example]` callout demonstrating this concept or usage."
+                "Add a fenced code block or a collapsible Obsidian `> [!example]- <Title>` callout demonstrating this concept or usage."
                     .to_string(),
             );
         }
@@ -1075,16 +1139,30 @@ fn is_bullet_cap_exempt(category: &str) -> bool {
     matches!(category, "features" | "related")
 }
 
-fn parse_obsidian_callout_kind(blockquote_text: &str) -> Option<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CalloutCollapse {
+    None,
+    Collapsed,
+    Expanded,
+}
+
+fn parse_obsidian_callout(blockquote_text: &str) -> Option<(String, CalloutCollapse)> {
     let first_line = blockquote_text.lines().next()?.trim();
     let rest = first_line.strip_prefix("[!")?;
     let end = rest.find(']')?;
     let kind = rest[..end].trim();
     if kind.is_empty() {
-        None
-    } else {
-        Some(kind.to_ascii_lowercase())
+        return None;
     }
+    let after = &rest[end + 1..];
+    let collapse = if after.starts_with('-') {
+        CalloutCollapse::Collapsed
+    } else if after.starts_with('+') {
+        CalloutCollapse::Expanded
+    } else {
+        CalloutCollapse::None
+    };
+    Some((kind.to_ascii_lowercase(), collapse))
 }
 
 fn detect_bold_callout_hack(leading_strong: &str, full_para: &str) -> Option<String> {
@@ -1496,5 +1574,98 @@ The tool writes directly to local Obsidian vault folders. No network services ar
         );
         let relaxed_report = lint_markdown("01-architecture.md", &bad_heading, &relaxed);
         assert!(!relaxed_report.diagnostics.iter().any(|d| d.rule == "heading-format"));
+    }
+
+    #[test]
+    fn enforces_collapsible_example_callouts_and_modes() {
+        let base_doc = |callout_header: &str| {
+            format!(
+                "\
+---
+title: Verbosity — Overview
+type: feature-overview
+project: demo
+feature: verbosity
+status: in-progress
+created: 2026-12-05
+updated: 2026-12-05
+tags:
+  - demo
+---
+
+# Verbosity — Overview
+
+## Overview | Purpose & Scope
+
+Debug messages should define a verbosity level appropriate for the message. Filtering verbose output keeps production logs readable and focused.
+
+## Concepts | Key Terms & Examples
+
+Verbosity controls when diagnostic messages print during playbook runs. Defining levels explicitly separates troubleshooting detail from normal status output.
+
+> {callout_header}
+> Debug messages help during development while staying quiet in production runs.
+>
+> ```yaml
+> verbosity: 2
+> ```
+
+## Usage | How It Works
+
+Pass `-vv` when debugging a failing task so diagnostic messages appear. Normal runs omit that flag to keep logs clean.
+
+```bash
+ansible-playbook site.yml -vv
+```
+"
+            )
+        };
+
+        // Default `collapsed` mode: `[!example]-` passes cleanly
+        let collapsed_ok = lint_markdown(
+            "features/verbosity/overview.md",
+            &base_doc("[!example]- Debug Message Verbosity"),
+            &LintConfig::default(),
+        );
+        assert_eq!(collapsed_ok.diagnostics, Vec::new());
+
+        // Non-collapsible `[!example]` fails with actionable fix hint
+        let non_collapsible = lint_markdown(
+            "features/verbosity/overview.md",
+            &base_doc("[!example] Debug Message Verbosity"),
+            &LintConfig::default(),
+        );
+        assert!(
+            non_collapsible
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "collapsible-examples"
+                    && d.severity == Severity::Error
+                    && d.hint.contains("[!example]-"))
+        );
+
+        // `[!example]+` fails under default `collapsed` mode, but passes under `any` mode
+        let expanded_default = lint_markdown(
+            "features/verbosity/overview.md",
+            &base_doc("[!example]+ Debug Message Verbosity"),
+            &LintConfig::default(),
+        );
+        assert!(
+            expanded_default
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "collapsible-examples")
+        );
+
+        let any_mode_cfg = LintConfig {
+            example_collapse_mode: ExampleCollapseMode::Any,
+            ..Default::default()
+        };
+        let expanded_any = lint_markdown(
+            "features/verbosity/overview.md",
+            &base_doc("[!example]+ Debug Message Verbosity"),
+            &any_mode_cfg,
+        );
+        assert_eq!(expanded_any.diagnostics, Vec::new());
     }
 }

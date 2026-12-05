@@ -323,8 +323,8 @@ Explain the problem {feature_title} solves and the outcome it delivers for users
 ## Concepts | Key Terms & Examples\n\n\
 > Core concepts and concrete examples needed to understand {feature_title}.\n\n\
 Define each domain concept in plain language and explain why it matters. Pair every definition with a concrete example so the concept is immediately clear.\n\n\
-> [!example] Starter Example\n\
-> Replace this callout or add a fenced code block demonstrating the primary concept in action.\n\n\
+> [!example]- Starter Example\n\
+> Replace this collapsible callout or add a fenced code block demonstrating the primary concept in action.\n\n\
 ## Usage | How It Works\n\n\
 > Practical walkthrough of using {feature_title}.\n\n\
 Describe the typical workflow for invoking or configuring {feature_title} from start to finish. Include a concrete command, payload, or snippet showing expected input and output.\n\n\
