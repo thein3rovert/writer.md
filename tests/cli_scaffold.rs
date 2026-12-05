@@ -95,18 +95,18 @@ fn feature_new_scaffolds_files_links_overview_and_blocks_duplicates() {
         .args(["feature", "new", "ast-linter", "--title", "AST Linter", "--date", "2026-12-06", "--json"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"feature\": \"ast-linter\""))
+        .stdout(predicate::str::contains("\"feature\": \"01-ast-linter\""))
         .stdout(predicate::str::contains("\"status\": \"in-progress\""));
 
     let feature_dir = vault
         .join("project")
         .join("demo-app")
         .join("features")
-        .join("ast-linter");
+        .join("01-ast-linter");
     for name in ["overview.md", "implementation.md", "updates.md"] {
         let content = fs::read_to_string(feature_dir.join(name)).unwrap();
         assert!(content.contains("project: demo-app"));
-        assert!(content.contains("feature: ast-linter"));
+        assert!(content.contains("feature: 01-ast-linter"));
         assert!(content.contains("status: in-progress"));
     }
 
@@ -114,10 +114,10 @@ fn feature_new_scaffolds_files_links_overview_and_blocks_duplicates() {
         vault.join("project").join("demo-app").join("00-overview.md"),
     )
     .unwrap();
-    assert!(overview.contains("- [[features/ast-linter/overview|AST Linter]] — `in-progress`"));
+    assert!(overview.contains("- [[features/01-ast-linter/overview|AST Linter]] — `in-progress`"));
     assert!(overview.contains("updated: 2026-12-06"));
 
-    // Duplicate feature fails safely without touching existing note
+    // Duplicate feature fails safely without touching existing note (both unnumbered and numbered)
     fs::write(feature_dir.join("overview.md"), "preserve-me").unwrap();
     writer_cmd()
         .current_dir(&repo)
@@ -126,10 +126,70 @@ fn feature_new_scaffolds_files_links_overview_and_blocks_duplicates() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("ALREADY_EXISTS"));
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["feature", "new", "02-ast-linter"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("ALREADY_EXISTS"));
     assert_eq!(
         fs::read_to_string(feature_dir.join("overview.md")).unwrap(),
         "preserve-me"
     );
+
+    // Second distinct feature gets sequential prefix 02-
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["feature", "new", "sync-engine", "--date", "2026-12-06", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"feature\": \"02-sync-engine\""))
+        .stdout(predicate::str::contains(
+            "\"wikilink\": \"[[features/02-sync-engine/overview|Sync Engine]]\"",
+        ));
+
+    // Both unnumbered and numbered shorthand resolve seamlessly
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["view", "feature:sync-engine/overview"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("# Sync Engine — Overview"));
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["view", "feature:02-sync-engine/overview"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("# Sync Engine — Overview"));
+
+    // Legacy unnumbered feature folder remains backward compatible for reads and checks
+    let legacy_dir = vault
+        .join("project")
+        .join("demo-app")
+        .join("features")
+        .join("legacy-note");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    let sample_overview = fs::read_to_string(
+        vault
+            .join("project")
+            .join("demo-app")
+            .join("features")
+            .join("02-sync-engine")
+            .join("overview.md"),
+    )
+    .unwrap();
+    fs::write(legacy_dir.join("overview.md"), sample_overview).unwrap();
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["view", "feature:legacy-note/overview"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("## Overview | Purpose & Scope"));
 }
 
 #[test]
@@ -238,7 +298,7 @@ fn init_adopt_scaffolds_existing_folder_preserving_existing_notes_and_blocking_b
         .args(["feature", "new", "cleaner-output", "--date", "2026-12-06"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Created feature 'cleaner-output'"))
+        .stdout(predicate::str::contains("Created feature '01-cleaner-output'"))
         .stdout(predicate::str::contains("  - overview.md\n"))
         .stdout(predicate::str::contains("  - implementation.md\n"))
         .stdout(predicate::str::contains("  - updates.md\n"))

@@ -63,7 +63,7 @@ fn setup_populated_project(tmp: &TempDir) -> (std::path::PathBuf, std::path::Pat
 
     let impl_path = project_dir
         .join("features")
-        .join("ast-linter")
+        .join("01-ast-linter")
         .join("implementation.md");
     let mut impl_text = fs::read_to_string(&impl_path).unwrap();
     impl_text.push_str("\n- [ ] How should nested callouts be validated?\n");
@@ -84,7 +84,7 @@ fn status_and_list_summarize_projects_features_fixes_and_open_questions() {
         .assert()
         .success()
         .stdout(predicate::str::contains("\"project\": \"writer.md\""))
-        .stdout(predicate::str::contains("\"slug\": \"ast-linter\""))
+        .stdout(predicate::str::contains("\"slug\": \"01-ast-linter\""))
         .stdout(predicate::str::contains("\"status\": \"in-progress\""))
         .stdout(predicate::str::contains(
             "Should strict mode fail on paragraph warnings?",
@@ -100,7 +100,7 @@ fn status_and_list_summarize_projects_features_fixes_and_open_questions() {
         .assert()
         .success()
         .stdout(predicate::str::contains("open_questions: 2"))
-        .stdout(predicate::str::contains("feature ast-linter [in-progress]"));
+        .stdout(predicate::str::contains("feature 01-ast-linter [in-progress]"));
 
     writer_cmd()
         .current_dir(&repo)
@@ -119,7 +119,7 @@ fn status_and_list_summarize_projects_features_fixes_and_open_questions() {
         .assert()
         .success()
         .stdout(predicate::str::contains("base\t00-overview.md"))
-        .stdout(predicate::str::contains("feature\tast-linter\tin-progress"))
+        .stdout(predicate::str::contains("feature\t01-ast-linter\tin-progress"))
         .stdout(predicate::str::contains(
             "fix\tfixes/2026-12-07-heading-edge-case.md",
         ));

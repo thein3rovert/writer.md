@@ -8,6 +8,7 @@ use crate::schema::{
     PROJECT_ARCHITECTURE_FILE, PROJECT_CHANGELOG_FILE, PROJECT_DECISIONS_FILE,
     PROJECT_OVERVIEW_FILE, humanize_slug,
 };
+use crate::target::{resolve_feature_folder, split_numeric_prefix};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +67,11 @@ pub struct ResolveQuestionInput<'a> {
     pub date: &'a str,
 }
 
+fn resolve_feature_slug(project_dir: &Path, raw: &str) -> Result<String> {
+    let validated = validate_slug("feature", raw)?;
+    Ok(resolve_feature_folder(project_dir, &validated).unwrap_or(validated))
+}
+
 pub fn add_feature_update(
     project_dir: &Path,
     feature_slug: &str,
@@ -74,7 +80,7 @@ pub fn add_feature_update(
     date: &str,
     lint_cfg: &LintConfig,
 ) -> Result<AppendEntryResult> {
-    let feature = validate_slug("feature", feature_slug)?;
+    let feature = resolve_feature_slug(project_dir, feature_slug)?;
     let title = require_non_empty(title, "update add")?;
     let summary = require_non_empty(summary, "update add")?;
 
@@ -122,7 +128,7 @@ pub fn add_decision(
 
     let (rel, section_name) = match input.feature {
         Some(feat) => {
-            let slug = validate_slug("feature", feat)?;
+            let slug = resolve_feature_slug(project_dir, feat)?;
             (
                 format!("features/{slug}/{FEATURE_IMPLEMENTATION_FILE}"),
                 "Decisions | Choices & Open Questions",
@@ -177,7 +183,7 @@ pub fn add_question(
 
     let (rel, section_name) = match feature {
         Some(feat) => {
-            let slug = validate_slug("feature", feat)?;
+            let slug = resolve_feature_slug(project_dir, feat)?;
             (
                 format!("features/{slug}/{FEATURE_IMPLEMENTATION_FILE}"),
                 "Decisions | Choices & Open Questions",
@@ -227,7 +233,7 @@ pub fn resolve_question(
 
     let rel = match input.feature {
         Some(feat) => {
-            let slug = validate_slug("feature", feat)?;
+            let slug = resolve_feature_slug(project_dir, feat)?;
             format!("features/{slug}/{FEATURE_IMPLEMENTATION_FILE}")
         }
         None => PROJECT_DECISIONS_FILE.to_string(),
@@ -332,7 +338,7 @@ pub fn finish_feature(
     date: &str,
     lint_cfg: &LintConfig,
 ) -> Result<FeatureFinishResult> {
-    let feature = validate_slug("feature", feature_slug)?;
+    let feature = resolve_feature_slug(project_dir, feature_slug)?;
     let summary = require_non_empty(summary, "feature finish")?;
 
     let overview_path = project_dir.join(PROJECT_OVERVIEW_FILE);
@@ -423,7 +429,7 @@ pub fn finish_feature(
         date,
     );
 
-    let feature_title = humanize_slug(&feature);
+    let feature_title = humanize_slug(split_numeric_prefix(&feature).1);
     let changelog_heading = format!("{date} | Feature Completed — {feature_title}");
     let changelog_body = format!(
         "### {changelog_heading}\n\n{} Linked feature docs live at `features/{feature}/overview.md`.",

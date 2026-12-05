@@ -51,7 +51,7 @@ writer init my-app --adopt --link
 ├── fixes/
 │   └── YYYY-MM-DD-<slug>.md
 └── features/
-    └── <feature-slug>/
+    └── 01-<feature-slug>/
         ├── overview.md
         ├── implementation.md
         └── updates.md

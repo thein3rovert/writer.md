@@ -69,7 +69,7 @@ fn structured_updates_decisions_and_question_promotion_format_cleanly() {
     let updates = fs::read_to_string(
         project_dir
             .join("features")
-            .join("sync-engine")
+            .join("01-sync-engine")
             .join("updates.md"),
     )
     .unwrap();
@@ -195,7 +195,7 @@ fn feature_finish_blocks_on_open_questions_then_updates_status_and_changelog_ato
     let feat_overview_before = fs::read_to_string(
         project_dir
             .join("features")
-            .join("sync-engine")
+            .join("01-sync-engine")
             .join("overview.md"),
     )
     .unwrap();
@@ -245,7 +245,7 @@ fn feature_finish_blocks_on_open_questions_then_updates_status_and_changelog_ato
     // Verify all 3 feature docs are marked done
     for file in ["overview.md", "implementation.md", "updates.md"] {
         let content = fs::read_to_string(
-            project_dir.join("features").join("sync-engine").join(file),
+            project_dir.join("features").join("01-sync-engine").join(file),
         )
         .unwrap();
         assert!(content.contains("status: done"), "{file} not marked done");
@@ -254,7 +254,7 @@ fn feature_finish_blocks_on_open_questions_then_updates_status_and_changelog_ato
 
     // Verify 00-overview badge flipped to done
     let overview = fs::read_to_string(project_dir.join("00-overview.md")).unwrap();
-    assert!(overview.contains("[[features/sync-engine/overview|Sync Engine]] — `done`"));
+    assert!(overview.contains("[[features/01-sync-engine/overview|Sync Engine]] — `done`"));
 
     // Verify 02-changelog received summary entry
     let changelog = fs::read_to_string(project_dir.join("02-changelog.md")).unwrap();

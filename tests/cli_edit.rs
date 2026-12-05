@@ -48,7 +48,7 @@ fn section_set_and_append_preserve_unrelated_sections_and_frontmatter() {
         .join("project")
         .join("demo")
         .join("features")
-        .join("auth")
+        .join("01-auth")
         .join("overview.md");
 
     let original = fs::read_to_string(&overview_path).unwrap();

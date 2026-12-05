@@ -6,7 +6,7 @@ use crate::schema::{
     PROJECT_ARCHITECTURE_FILE, PROJECT_CHANGELOG_FILE, PROJECT_DECISIONS_FILE,
     PROJECT_OVERVIEW_FILE,
 };
-use crate::target::{ResolvedNote, resolve_note_target};
+use crate::target::{ResolvedNote, resolve_feature_folder, resolve_note_target};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -272,7 +272,9 @@ fn collect_check_targets(
             && !rest.contains('/')
         {
             let slug = rest.trim();
-            let feat_dir = project_dir.join("features").join(slug);
+            let folder =
+                resolve_feature_folder(project_dir, slug).unwrap_or_else(|| slug.to_string());
+            let feat_dir = project_dir.join("features").join(&folder);
             if !feat_dir.is_dir() {
                 return Err(WriterError::NoteNotFound {
                     target: target.to_string(),
@@ -288,7 +290,7 @@ fn collect_check_targets(
                 let p = feat_dir.join(name);
                 if p.is_file() {
                     files.push(ResolvedNote {
-                        relative_path: format!("features/{slug}/{name}"),
+                        relative_path: format!("features/{folder}/{name}"),
                         path: p,
                     });
                 }

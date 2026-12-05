@@ -9,6 +9,7 @@ use crate::schema::{
     render_fix_note, render_project_architecture, render_project_changelog,
     render_project_decisions, render_project_overview,
 };
+use crate::target::{find_feature_by_base_slug, next_feature_number, split_numeric_prefix};
 use chrono::{Local, NaiveDate};
 use serde::Serialize;
 use std::fs;
@@ -310,7 +311,7 @@ pub fn create_feature(
     title_override: Option<&str>,
     date: &str,
 ) -> Result<CreateFeatureResult> {
-    let feature_slug = validate_slug("feature", feature_slug)?;
+    let validated_slug = validate_slug("feature", feature_slug)?;
     let overview_path = project_dir.join(PROJECT_OVERVIEW_FILE);
     if !overview_path.is_file() {
         return Err(WriterError::ProjectNotFound {
@@ -319,13 +320,22 @@ pub fn create_feature(
         });
     }
 
-    let feature_dir = project_dir.join("features").join(&feature_slug);
-    if feature_dir.exists() {
+    if let Some(existing) = find_feature_by_base_slug(project_dir, &validated_slug) {
         return Err(WriterError::AlreadyExists {
             kind: "Feature",
-            path: feature_dir,
+            path: existing,
         });
     }
+
+    let (explicit_num, base_slug) = split_numeric_prefix(&validated_slug);
+    let folder_name = if explicit_num.is_some() {
+        validated_slug.clone()
+    } else {
+        let next_num = next_feature_number(project_dir);
+        format!("{next_num:02}-{base_slug}")
+    };
+
+    let feature_dir = project_dir.join("features").join(&folder_name);
 
     let overview_raw = fs::read_to_string(&overview_path).map_err(|source| WriterError::IoRead {
         path: overview_path.clone(),
@@ -336,9 +346,9 @@ pub fn create_feature(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| humanize_slug(&feature_slug));
+        .unwrap_or_else(|| humanize_slug(base_slug));
 
-    let wikilink = format!("[[features/{feature_slug}/overview|{display_title}]]");
+    let wikilink = format!("[[features/{folder_name}/overview|{display_title}]]");
     let updated_overview =
         insert_feature_wikilink(&overview_raw, &wikilink, DocStatus::InProgress, date, &overview_path)?;
 
@@ -350,15 +360,15 @@ pub fn create_feature(
     let files = [
         (
             FEATURE_OVERVIEW_FILE,
-            render_feature_overview(project_slug, &feature_slug, &display_title, date),
+            render_feature_overview(project_slug, &folder_name, &display_title, date),
         ),
         (
             FEATURE_IMPLEMENTATION_FILE,
-            render_feature_implementation(project_slug, &feature_slug, &display_title, date),
+            render_feature_implementation(project_slug, &folder_name, &display_title, date),
         ),
         (
             FEATURE_UPDATES_FILE,
-            render_feature_updates(project_slug, &feature_slug, &display_title, date),
+            render_feature_updates(project_slug, &folder_name, &display_title, date),
         ),
     ];
 
@@ -379,7 +389,7 @@ pub fn create_feature(
 
     Ok(CreateFeatureResult {
         project: project_slug.to_string(),
-        feature: feature_slug,
+        feature: folder_name,
         status: DocStatus::InProgress,
         feature_dir,
         created_files,
@@ -590,9 +600,41 @@ mod tests {
         assert!(feat.feature_dir.join(FEATURE_UPDATES_FILE).is_file());
 
         let overview = fs::read_to_string(init.project_dir.join(PROJECT_OVERVIEW_FILE)).unwrap();
-        assert!(overview.contains("[[features/auth-flow/overview|Auth Flow]] — `in-progress`"));
+        assert!(overview.contains("[[features/01-auth-flow/overview|Auth Flow]] — `in-progress`"));
         assert!(overview.contains("updated: 2026-12-06"));
         assert!(!overview.contains(NO_FEATURES_PLACEHOLDER));
+
+        // Second feature auto-increments to 02-
+        let feat2 = create_feature(
+            &init.project_dir,
+            "my-app",
+            "billing",
+            None,
+            "2026-12-06",
+        )
+        .unwrap();
+        assert_eq!(feat2.feature, "02-billing");
+        assert!(feat2.feature_dir.ends_with("02-billing"));
+
+        // Explicit prefix is preserved and shifts next auto-number
+        let feat10 = create_feature(
+            &init.project_dir,
+            "my-app",
+            "10-audit-log",
+            None,
+            "2026-12-06",
+        )
+        .unwrap();
+        assert_eq!(feat10.feature, "10-audit-log");
+        let feat11 = create_feature(
+            &init.project_dir,
+            "my-app",
+            "webhooks",
+            None,
+            "2026-12-06",
+        )
+        .unwrap();
+        assert_eq!(feat11.feature, "11-webhooks");
 
         // Duplicate feature fails cleanly without touching existing files
         let marker_path = feat.feature_dir.join(FEATURE_OVERVIEW_FILE);
