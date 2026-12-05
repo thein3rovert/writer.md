@@ -3,9 +3,12 @@ use crate::config::{
     save_global_config,
 };
 use crate::error::{Result, WriterError};
+use crate::scaffold::{create_feature, create_fix, init_project, resolve_date};
+use crate::schema::DocStatus;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -39,7 +42,22 @@ pub enum Commands {
         action: ConfigAction,
     },
     /// Initialize a new project in the Obsidian vault (and optionally .writer.toml)
-    Init,
+    Init {
+        /// Project slug (falls back to --project if omitted)
+        slug: Option<String>,
+
+        /// Optional human-readable display title (defaults to humanized slug)
+        #[arg(long)]
+        title: Option<String>,
+
+        /// Write a .writer.toml pointer file in the current repository
+        #[arg(long)]
+        link: bool,
+
+        /// Override creation date (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
     /// Show project status, feature statuses, and open questions
     Status,
     /// List projects, features, or notes
@@ -51,9 +69,15 @@ pub enum Commands {
     /// Print active writing rules and prose guidance for agents
     Rules,
     /// Manage feature folders and status lifecycle transitions
-    Feature,
+    Feature {
+        #[command(subcommand)]
+        action: FeatureAction,
+    },
     /// Create or list dated bug/issue fix notes
-    Fix,
+    Fix {
+        #[command(subcommand)]
+        action: FixAction,
+    },
     /// Write a full note after passing Markdown AST lint checks
     Write,
     /// Set or append a targeted heading section after passing lint checks
@@ -86,6 +110,50 @@ pub enum ConfigAction {
     Show,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum FeatureAction {
+    /// Scaffold a new feature folder under features/<slug>/ and link it in 00-overview.md
+    New {
+        /// Feature slug (e.g. auth-flow)
+        slug: String,
+
+        /// Optional human-readable feature title
+        #[arg(long)]
+        title: Option<String>,
+
+        /// Override creation date (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
+    /// Mark a feature complete and append a summary to 02-changelog.md
+    Finish,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FixAction {
+    /// Create a dated bug/issue fix note under fixes/YYYY-MM-DD-<slug>.md
+    New {
+        /// Fix slug (e.g. token-refresh-race)
+        slug: String,
+
+        /// Optional human-readable fix title
+        #[arg(long)]
+        title: Option<String>,
+
+        /// Optional related feature slug
+        #[arg(long)]
+        feature: Option<String>,
+
+        /// Initial fix status (draft, in-progress, done, archived)
+        #[arg(long, default_value = "done")]
+        status: String,
+
+        /// Override date prefix (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+    },
+}
+
 #[derive(Debug, Serialize)]
 struct ConfigPathOutput {
     config_path: PathBuf,
@@ -101,15 +169,34 @@ struct ConfigSetOutput {
 
 pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Commands::Config { action } => run_config(action, cli.config.as_deref(), cli.project.as_deref(), cli.json),
-        Commands::Init => Err(WriterError::NotImplemented { command: "init" }),
+        Commands::Config { action } => {
+            run_config(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
+        }
+        Commands::Init {
+            slug,
+            title,
+            link,
+            date,
+        } => run_init(
+            slug,
+            title,
+            link,
+            date,
+            cli.config.as_deref(),
+            cli.project.as_deref(),
+            cli.json,
+        ),
+        Commands::Feature { action } => {
+            run_feature(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
+        }
+        Commands::Fix { action } => {
+            run_fix(action, cli.config.as_deref(), cli.project.as_deref(), cli.json)
+        }
         Commands::Status => Err(WriterError::NotImplemented { command: "status" }),
         Commands::List => Err(WriterError::NotImplemented { command: "list" }),
         Commands::View => Err(WriterError::NotImplemented { command: "view" }),
         Commands::Outline => Err(WriterError::NotImplemented { command: "outline" }),
         Commands::Rules => Err(WriterError::NotImplemented { command: "rules" }),
-        Commands::Feature => Err(WriterError::NotImplemented { command: "feature" }),
-        Commands::Fix => Err(WriterError::NotImplemented { command: "fix" }),
         Commands::Write => Err(WriterError::NotImplemented { command: "write" }),
         Commands::Section => Err(WriterError::NotImplemented { command: "section" }),
         Commands::Check => Err(WriterError::NotImplemented { command: "check" }),
@@ -119,9 +206,16 @@ pub fn run(cli: Cli) -> Result<()> {
     }
 }
 
+fn current_dir() -> Result<PathBuf> {
+    std::env::current_dir().map_err(|source| WriterError::IoRead {
+        path: PathBuf::from("."),
+        source,
+    })
+}
+
 fn run_config(
     action: ConfigAction,
-    config_override: Option<&std::path::Path>,
+    config_override: Option<&Path>,
     project_override: Option<&str>,
     as_json: bool,
 ) -> Result<()> {
@@ -164,10 +258,7 @@ fn run_config(
             Ok(())
         }
         ConfigAction::Show => {
-            let cwd = std::env::current_dir().map_err(|source| WriterError::IoRead {
-                path: PathBuf::from("."),
-                source,
-            })?;
+            let cwd = current_dir()?;
             let ctx = resolve_context(config_override, project_override, &cwd)?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&ctx).unwrap());
@@ -194,6 +285,132 @@ fn run_config(
                         println!("Project:       (none resolved; pass --project or add .writer.toml)");
                     }
                 }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_init(
+    slug_arg: Option<String>,
+    title: Option<String>,
+    link: bool,
+    date_override: Option<String>,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    let cwd = current_dir()?;
+    let ctx = resolve_context(config_override, project_override, &cwd)?;
+    let slug = slug_arg
+        .or_else(|| project_override.map(ToOwned::to_owned))
+        .ok_or(WriterError::ProjectNotResolved)?;
+    let date = resolve_date(date_override.as_deref())?;
+
+    let result = init_project(
+        &ctx.projects_root,
+        &slug,
+        title.as_deref(),
+        link,
+        &cwd,
+        &date,
+    )?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+    } else {
+        println!("Initialized project '{}' at {}", result.project, result.project_dir.display());
+        for file in &result.created_files {
+            println!("  created: {}", file.display());
+        }
+        if let Some(repo_cfg) = &result.repo_config_path {
+            println!("  linked:  {}", repo_cfg.display());
+        }
+    }
+    Ok(())
+}
+
+fn run_feature(
+    action: FeatureAction,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    match action {
+        FeatureAction::New { slug, title, date } => {
+            let cwd = current_dir()?;
+            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let (project_slug, project_dir) = ctx.require_project()?;
+            let resolved_date = resolve_date(date.as_deref())?;
+
+            let result = create_feature(
+                project_dir,
+                project_slug,
+                &slug,
+                title.as_deref(),
+                &resolved_date,
+            )?;
+
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            } else {
+                println!(
+                    "Created feature '{}' in project '{}' ({})",
+                    result.feature,
+                    result.project,
+                    result.status.as_str()
+                );
+                for file in &result.created_files {
+                    println!("  created: {}", file.display());
+                }
+                println!("  linked:  {} -> {}", result.overview_updated.display(), result.wikilink);
+            }
+            Ok(())
+        }
+        FeatureAction::Finish => Err(WriterError::NotImplemented {
+            command: "feature finish",
+        }),
+    }
+}
+
+fn run_fix(
+    action: FixAction,
+    config_override: Option<&Path>,
+    project_override: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    match action {
+        FixAction::New {
+            slug,
+            title,
+            feature,
+            status,
+            date,
+        } => {
+            let cwd = current_dir()?;
+            let ctx = resolve_context(config_override, project_override, &cwd)?;
+            let (project_slug, project_dir) = ctx.require_project()?;
+            let parsed_status = DocStatus::from_str(&status)?;
+            let resolved_date = resolve_date(date.as_deref())?;
+
+            let result = create_fix(
+                project_dir,
+                project_slug,
+                &slug,
+                title.as_deref(),
+                feature.as_deref(),
+                parsed_status,
+                &resolved_date,
+            )?;
+
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            } else {
+                println!(
+                    "Created fix note '{}' at {}",
+                    result.fix,
+                    result.created_file.display()
+                );
             }
             Ok(())
         }

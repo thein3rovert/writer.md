@@ -1,0 +1,486 @@
+use crate::config::{REPO_CONFIG_FILE, RepoConfig, validate_project_slug};
+use crate::error::{Result, WriterError};
+use crate::schema::{
+    DocStatus, FEATURE_IMPLEMENTATION_FILE, FEATURE_OVERVIEW_FILE, FEATURE_UPDATES_FILE,
+    FEATURES_SECTION_HEADING, NO_FEATURES_PLACEHOLDER, PROJECT_ARCHITECTURE_FILE,
+    PROJECT_CHANGELOG_FILE, PROJECT_DECISIONS_FILE, PROJECT_OVERVIEW_FILE, humanize_slug,
+    render_feature_implementation, render_feature_overview, render_feature_updates,
+    render_fix_note, render_project_architecture, render_project_changelog,
+    render_project_decisions, render_project_overview,
+};
+use chrono::{Local, NaiveDate};
+use serde::Serialize;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InitProjectResult {
+    pub project: String,
+    pub project_dir: PathBuf,
+    pub created_files: Vec<PathBuf>,
+    pub repo_config_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateFeatureResult {
+    pub project: String,
+    pub feature: String,
+    pub status: DocStatus,
+    pub feature_dir: PathBuf,
+    pub created_files: Vec<PathBuf>,
+    pub overview_updated: PathBuf,
+    pub wikilink: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateFixResult {
+    pub project: String,
+    pub fix: String,
+    pub date: String,
+    pub status: DocStatus,
+    pub feature: Option<String>,
+    pub created_file: PathBuf,
+}
+
+pub fn resolve_date(override_date: Option<&str>) -> Result<String> {
+    match override_date {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| WriterError::InvalidDate {
+                value: trimmed.to_string(),
+            })?;
+            Ok(trimmed.to_string())
+        }
+        None => Ok(Local::now().format("%Y-%m-%d").to_string()),
+    }
+}
+
+pub fn validate_slug(kind: &'static str, slug: &str) -> Result<String> {
+    let trimmed = slug.trim();
+    if trimmed.is_empty() {
+        return Err(WriterError::InvalidSlug {
+            kind,
+            slug: slug.to_string(),
+            reason: "slug cannot be empty".to_string(),
+        });
+    }
+    if trimmed == "." || trimmed == ".." {
+        return Err(WriterError::InvalidSlug {
+            kind,
+            slug: slug.to_string(),
+            reason: "slug cannot be '.' or '..'".to_string(),
+        });
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+        return Err(WriterError::InvalidSlug {
+            kind,
+            slug: slug.to_string(),
+            reason: "slug cannot contain path separators or '..'".to_string(),
+        });
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(WriterError::InvalidSlug {
+            kind,
+            slug: slug.to_string(),
+            reason: "slug cannot contain whitespace or control characters".to_string(),
+        });
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn init_project(
+    projects_root: &Path,
+    project_slug: &str,
+    title_override: Option<&str>,
+    link_repo: bool,
+    cwd: &Path,
+    date: &str,
+) -> Result<InitProjectResult> {
+    let slug = project_slug.trim();
+    validate_project_slug(slug)?;
+
+    let project_dir = projects_root.join(slug);
+    if project_dir.exists() {
+        return Err(WriterError::AlreadyExists {
+            kind: "Project",
+            path: project_dir,
+        });
+    }
+
+    let repo_cfg_path = cwd.join(REPO_CONFIG_FILE);
+    if link_repo && repo_cfg_path.exists() {
+        return Err(WriterError::AlreadyExists {
+            kind: "Repository config (.writer.toml)",
+            path: repo_cfg_path,
+        });
+    }
+
+    let display_title = title_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| humanize_slug(slug));
+
+    fs::create_dir_all(&project_dir).map_err(|source| WriterError::IoWrite {
+        path: project_dir.clone(),
+        source,
+    })?;
+
+    let files = [
+        (
+            PROJECT_OVERVIEW_FILE,
+            render_project_overview(slug, &display_title, date),
+        ),
+        (
+            PROJECT_ARCHITECTURE_FILE,
+            render_project_architecture(slug, &display_title, date),
+        ),
+        (
+            PROJECT_CHANGELOG_FILE,
+            render_project_changelog(slug, &display_title, date),
+        ),
+        (
+            PROJECT_DECISIONS_FILE,
+            render_project_decisions(slug, &display_title, date),
+        ),
+    ];
+
+    let mut created_files = Vec::with_capacity(files.len());
+    for (name, content) in files {
+        let path = project_dir.join(name);
+        fs::write(&path, content).map_err(|source| WriterError::IoWrite {
+            path: path.clone(),
+            source,
+        })?;
+        created_files.push(path);
+    }
+
+    let repo_config_path = if link_repo {
+        let repo_cfg = RepoConfig {
+            project: slug.to_string(),
+        };
+        let toml_text =
+            toml::to_string_pretty(&repo_cfg).map_err(|err| WriterError::InvalidConfig {
+                path: repo_cfg_path.clone(),
+                message: err.to_string(),
+            })?;
+        fs::write(&repo_cfg_path, toml_text).map_err(|source| WriterError::IoWrite {
+            path: repo_cfg_path.clone(),
+            source,
+        })?;
+        Some(repo_cfg_path)
+    } else {
+        None
+    };
+
+    Ok(InitProjectResult {
+        project: slug.to_string(),
+        project_dir,
+        created_files,
+        repo_config_path,
+    })
+}
+
+pub fn create_feature(
+    project_dir: &Path,
+    project_slug: &str,
+    feature_slug: &str,
+    title_override: Option<&str>,
+    date: &str,
+) -> Result<CreateFeatureResult> {
+    let feature_slug = validate_slug("feature", feature_slug)?;
+    let overview_path = project_dir.join(PROJECT_OVERVIEW_FILE);
+    if !overview_path.is_file() {
+        return Err(WriterError::ProjectNotFound {
+            project: project_slug.to_string(),
+            path: project_dir.to_path_buf(),
+        });
+    }
+
+    let feature_dir = project_dir.join("features").join(&feature_slug);
+    if feature_dir.exists() {
+        return Err(WriterError::AlreadyExists {
+            kind: "Feature",
+            path: feature_dir,
+        });
+    }
+
+    let overview_raw = fs::read_to_string(&overview_path).map_err(|source| WriterError::IoRead {
+        path: overview_path.clone(),
+        source,
+    })?;
+
+    let display_title = title_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| humanize_slug(&feature_slug));
+
+    let wikilink = format!("[[features/{feature_slug}/overview|{display_title}]]");
+    let updated_overview =
+        insert_feature_wikilink(&overview_raw, &wikilink, DocStatus::InProgress, date, &overview_path)?;
+
+    fs::create_dir_all(&feature_dir).map_err(|source| WriterError::IoWrite {
+        path: feature_dir.clone(),
+        source,
+    })?;
+
+    let files = [
+        (
+            FEATURE_OVERVIEW_FILE,
+            render_feature_overview(project_slug, &feature_slug, &display_title, date),
+        ),
+        (
+            FEATURE_IMPLEMENTATION_FILE,
+            render_feature_implementation(project_slug, &feature_slug, &display_title, date),
+        ),
+        (
+            FEATURE_UPDATES_FILE,
+            render_feature_updates(project_slug, &feature_slug, &display_title, date),
+        ),
+    ];
+
+    let mut created_files = Vec::with_capacity(files.len());
+    for (name, content) in files {
+        let path = feature_dir.join(name);
+        fs::write(&path, content).map_err(|source| WriterError::IoWrite {
+            path: path.clone(),
+            source,
+        })?;
+        created_files.push(path);
+    }
+
+    fs::write(&overview_path, updated_overview).map_err(|source| WriterError::IoWrite {
+        path: overview_path.clone(),
+        source,
+    })?;
+
+    Ok(CreateFeatureResult {
+        project: project_slug.to_string(),
+        feature: feature_slug,
+        status: DocStatus::InProgress,
+        feature_dir,
+        created_files,
+        overview_updated: overview_path,
+        wikilink,
+    })
+}
+
+pub fn create_fix(
+    project_dir: &Path,
+    project_slug: &str,
+    fix_slug: &str,
+    title_override: Option<&str>,
+    feature_override: Option<&str>,
+    status: DocStatus,
+    date: &str,
+) -> Result<CreateFixResult> {
+    let fix_slug = validate_slug("fix", fix_slug)?;
+    let overview_path = project_dir.join(PROJECT_OVERVIEW_FILE);
+    if !overview_path.is_file() {
+        return Err(WriterError::ProjectNotFound {
+            project: project_slug.to_string(),
+            path: project_dir.to_path_buf(),
+        });
+    }
+
+    let feature = match feature_override {
+        Some(f) => Some(validate_slug("feature", f)?),
+        None => None,
+    };
+
+    let fixes_dir = project_dir.join("fixes");
+    let filename = format!("{date}-{fix_slug}.md");
+    let fix_path = fixes_dir.join(filename);
+    if fix_path.exists() {
+        return Err(WriterError::AlreadyExists {
+            kind: "Fix note",
+            path: fix_path,
+        });
+    }
+
+    let display_title = title_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| humanize_slug(&fix_slug));
+
+    fs::create_dir_all(&fixes_dir).map_err(|source| WriterError::IoWrite {
+        path: fixes_dir.clone(),
+        source,
+    })?;
+
+    let content = render_fix_note(
+        project_slug,
+        &fix_slug,
+        &display_title,
+        feature.as_deref(),
+        status,
+        date,
+    );
+    fs::write(&fix_path, content).map_err(|source| WriterError::IoWrite {
+        path: fix_path.clone(),
+        source,
+    })?;
+
+    Ok(CreateFixResult {
+        project: project_slug.to_string(),
+        fix: fix_slug,
+        date: date.to_string(),
+        status,
+        feature,
+        created_file: fix_path,
+    })
+}
+
+fn insert_feature_wikilink(
+    overview_markdown: &str,
+    wikilink: &str,
+    status: DocStatus,
+    date: &str,
+    overview_path: &Path,
+) -> Result<String> {
+    let heading_marker = format!("## {FEATURES_SECTION_HEADING}");
+    let mut lines: Vec<String> = overview_markdown.lines().map(ToOwned::to_owned).collect();
+
+    // Update frontmatter `updated:` date if present in leading YAML block
+    if lines.first().is_some_and(|l| l.trim() == "---") {
+        for line in lines.iter_mut().skip(1) {
+            if line.trim() == "---" {
+                break;
+            }
+            if line.starts_with("updated:") {
+                *line = format!("updated: {date}");
+                break;
+            }
+        }
+    }
+
+    let heading_idx = lines
+        .iter()
+        .position(|l| l.trim() == heading_marker)
+        .ok_or_else(|| WriterError::MissingSection {
+            section: FEATURES_SECTION_HEADING.to_string(),
+            path: overview_path.to_path_buf(),
+        })?;
+
+    let section_end = lines
+        .iter()
+        .enumerate()
+        .skip(heading_idx + 1)
+        .find(|(_, l)| l.starts_with("## "))
+        .map(|(i, _)| i)
+        .unwrap_or(lines.len());
+
+    // Remove the empty-state placeholder line inside the Features section if present
+    let mut section_body: Vec<String> = lines[heading_idx + 1..section_end]
+        .iter()
+        .filter(|l| l.trim() != NO_FEATURES_PLACEHOLDER)
+        .cloned()
+        .collect();
+
+    while section_body.last().is_some_and(|l| l.trim().is_empty()) {
+        section_body.pop();
+    }
+
+    let entry = format!("- {wikilink} — `{}`", status.as_str());
+    let has_bullet = section_body.iter().any(|l| l.trim_start().starts_with("- "));
+    if !has_bullet && !section_body.is_empty() {
+        section_body.push(String::new());
+    }
+    section_body.push(entry);
+
+    if section_end < lines.len() {
+        section_body.push(String::new());
+    }
+
+    let mut rebuilt = Vec::with_capacity(lines.len() + 2);
+    rebuilt.extend_from_slice(&lines[..=heading_idx]);
+    rebuilt.extend(section_body);
+    rebuilt.extend_from_slice(&lines[section_end..]);
+
+    let mut out = rebuilt.join("\n");
+    out.push('\n');
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn init_feature_and_fix_scaffold_expected_structure() {
+        let tmp = TempDir::new().unwrap();
+        let projects_root = tmp.path().join("vault").join("project");
+        let repo_dir = tmp.path().join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+
+        let init = init_project(&projects_root, "my-app", None, true, &repo_dir, "2026-12-05")
+            .unwrap();
+        assert_eq!(init.created_files.len(), 4);
+        assert!(init.project_dir.join(PROJECT_OVERVIEW_FILE).is_file());
+        assert!(init.project_dir.join(PROJECT_ARCHITECTURE_FILE).is_file());
+        assert!(init.project_dir.join(PROJECT_CHANGELOG_FILE).is_file());
+        assert!(init.project_dir.join(PROJECT_DECISIONS_FILE).is_file());
+        assert!(repo_dir.join(REPO_CONFIG_FILE).is_file());
+
+        // Duplicate init fails cleanly
+        let dup_init = init_project(&projects_root, "my-app", None, false, &repo_dir, "2026-12-05");
+        assert_eq!(dup_init.unwrap_err().code(), "ALREADY_EXISTS");
+
+        // Create feature
+        let feat = create_feature(
+            &init.project_dir,
+            "my-app",
+            "auth-flow",
+            None,
+            "2026-12-06",
+        )
+        .unwrap();
+        assert_eq!(feat.created_files.len(), 3);
+        assert_eq!(feat.status, DocStatus::InProgress);
+        assert!(feat.feature_dir.join(FEATURE_OVERVIEW_FILE).is_file());
+        assert!(feat.feature_dir.join(FEATURE_IMPLEMENTATION_FILE).is_file());
+        assert!(feat.feature_dir.join(FEATURE_UPDATES_FILE).is_file());
+
+        let overview = fs::read_to_string(init.project_dir.join(PROJECT_OVERVIEW_FILE)).unwrap();
+        assert!(overview.contains("[[features/auth-flow/overview|Auth Flow]] — `in-progress`"));
+        assert!(overview.contains("updated: 2026-12-06"));
+        assert!(!overview.contains(NO_FEATURES_PLACEHOLDER));
+
+        // Duplicate feature fails cleanly without touching existing files
+        let marker_path = feat.feature_dir.join(FEATURE_OVERVIEW_FILE);
+        fs::write(&marker_path, "sentinel").unwrap();
+        let dup_feat = create_feature(
+            &init.project_dir,
+            "my-app",
+            "auth-flow",
+            None,
+            "2026-12-06",
+        );
+        assert_eq!(dup_feat.unwrap_err().code(), "ALREADY_EXISTS");
+        assert_eq!(fs::read_to_string(&marker_path).unwrap(), "sentinel");
+
+        // Create fix
+        let fix = create_fix(
+            &init.project_dir,
+            "my-app",
+            "token-expiry",
+            None,
+            Some("auth-flow"),
+            DocStatus::Done,
+            "2026-12-07",
+        )
+        .unwrap();
+        assert_eq!(
+            fix.created_file,
+            init.project_dir.join("fixes").join("2026-12-07-token-expiry.md")
+        );
+        let fix_text = fs::read_to_string(&fix.created_file).unwrap();
+        assert!(fix_text.contains("type: fix"));
+        assert!(fix_text.contains("feature: auth-flow"));
+        assert!(fix_text.contains("## Problem | What Broke"));
+        assert!(fix_text.contains("## Prevention | Guardrails Added"));
+    }
+}

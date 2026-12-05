@@ -34,10 +34,34 @@ pub enum WriterError {
     #[error("Invalid project slug '{slug}': {reason}")]
     InvalidProjectSlug { slug: String, reason: String },
 
+    #[error("Invalid {kind} slug '{slug}': {reason}")]
+    InvalidSlug {
+        kind: &'static str,
+        slug: String,
+        reason: String,
+    },
+
+    #[error("Invalid date '{value}': expected YYYY-MM-DD format.")]
+    InvalidDate { value: String },
+
+    #[error("Invalid status '{value}': expected one of draft, in-progress, done, archived.")]
+    InvalidStatus { value: String },
+
     #[error(
         "No target project resolved. Pass `--project <slug>` or create a `.writer.toml` file containing `project = \"<slug>\"` in this repository."
     )]
     ProjectNotResolved,
+
+    #[error(
+        "Project '{project}' does not exist at {path}. Run `writer init {project}` first."
+    )]
+    ProjectNotFound { project: String, path: PathBuf },
+
+    #[error("{kind} already exists at {path}; refusing to overwrite existing files.")]
+    AlreadyExists { kind: &'static str, path: PathBuf },
+
+    #[error("Expected section `## {section}` was not found in {path}.")]
+    MissingSection { section: String, path: PathBuf },
 
     #[error("Command `{command}` is planned for an upcoming task and is not implemented yet.")]
     NotImplemented { command: &'static str },
@@ -53,7 +77,13 @@ impl WriterError {
             Self::InvalidToml { .. } => "INVALID_TOML",
             Self::InvalidConfig { .. } => "INVALID_CONFIG",
             Self::InvalidProjectSlug { .. } => "INVALID_PROJECT_SLUG",
+            Self::InvalidSlug { .. } => "INVALID_SLUG",
+            Self::InvalidDate { .. } => "INVALID_DATE",
+            Self::InvalidStatus { .. } => "INVALID_STATUS",
             Self::ProjectNotResolved => "PROJECT_NOT_RESOLVED",
+            Self::ProjectNotFound { .. } => "PROJECT_NOT_FOUND",
+            Self::AlreadyExists { .. } => "ALREADY_EXISTS",
+            Self::MissingSection { .. } => "MISSING_SECTION",
             Self::NotImplemented { .. } => "NOT_IMPLEMENTED",
         }
     }
