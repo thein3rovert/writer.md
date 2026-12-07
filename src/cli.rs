@@ -284,9 +284,9 @@ pub enum DecisionAction {
         #[arg(long)]
         decision: String,
 
-        /// Optional trade-offs or consequences
+        /// Trade-offs, risks, or revisit triggers
         #[arg(long)]
-        tradeoffs: Option<String>,
+        tradeoffs: String,
 
         /// Target a specific feature's implementation.md instead of project 03-decisions.md
         #[arg(long)]
@@ -326,11 +326,11 @@ pub enum QuestionAction {
         #[arg(long)]
         feature: Option<String>,
 
-        /// Optional decision title to also record under Decisions
-        #[arg(long)]
+        /// Optional decision title to also record under Decisions (requires --tradeoffs)
+        #[arg(long, requires = "tradeoffs")]
         promote_decision: Option<String>,
 
-        /// Optional trade-offs when promoting to a decision
+        /// Trade-offs, risks, or revisit triggers (required with --promote-decision)
         #[arg(long)]
         tradeoffs: Option<String>,
 
@@ -1186,7 +1186,7 @@ fn run_decision(action: DecisionAction, opts: RunOpts<'_>) -> Result<()> {
                     title: &title,
                     context: &context,
                     decision: &decision,
-                    tradeoffs: tradeoffs.as_deref(),
+                    tradeoffs: &tradeoffs,
                     feature: feature.as_deref(),
                     date: &resolved_date,
                 },

@@ -54,7 +54,7 @@ pub struct DecisionInput<'a> {
     pub title: &'a str,
     pub context: &'a str,
     pub decision: &'a str,
-    pub tradeoffs: Option<&'a str>,
+    pub tradeoffs: &'a str,
     pub feature: Option<&'a str>,
     pub date: &'a str,
 }
@@ -132,6 +132,7 @@ pub fn add_decision(
     let title = require_non_empty(input.title, "decision add")?;
     let context = require_non_empty(input.context, "decision add")?;
     let decision = require_non_empty(input.decision, "decision add")?;
+    let tradeoffs = require_non_empty(input.tradeoffs, "decision add")?;
 
     let (rel, section_name) = match input.feature {
         Some(feat) => {
@@ -161,7 +162,7 @@ pub fn add_decision(
     })?;
 
     let heading = format!("{} | {title}", input.date);
-    let body = build_decision_body(context, decision, input.tradeoffs);
+    let body = build_decision_body(context, decision, tradeoffs);
     let entry = format!("### {heading}\n\n{body}");
 
     let candidate = insert_dated_subsection_in_order(
@@ -307,6 +308,13 @@ pub fn resolve_question(
     let mut promoted_decision = None;
     if let Some(decision_title) = input.promote_decision_title {
         let decision_title = require_non_empty(decision_title, "question resolve")?;
+        let tradeoffs = input
+            .tradeoffs
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(WriterError::EmptyInput {
+                command: "question resolve --promote-decision --tradeoffs",
+            })?;
         let heading = format!("{} | {decision_title}", input.date);
         let section_name = if input.feature.is_some() {
             "Decisions | Choices & Open Questions"
@@ -314,7 +322,7 @@ pub fn resolve_question(
             "Decisions | Recorded Choices"
         };
         let context = format!("Question raised: {}", matched.text);
-        let body = build_decision_body(&context, answer, input.tradeoffs);
+        let body = build_decision_body(&context, answer, tradeoffs);
         let entry = format!("### {heading}\n\n{body}");
 
         let with_decision = insert_dated_subsection_in_order(
@@ -559,17 +567,13 @@ fn update_overview_feature_status(
     update_frontmatter_field(&out, "updated", date)
 }
 
-fn build_decision_body(context: &str, decision: &str, tradeoffs: Option<&str>) -> String {
-    let mut parts = vec![
+fn build_decision_body(context: &str, decision: &str, tradeoffs: &str) -> String {
+    [
         format!("**Context:** {}", ensure_sentence_end(context)),
         format!("**Decision:** {}", ensure_sentence_end(decision)),
-    ];
-    if let Some(t) = tradeoffs
-        && !t.trim().is_empty()
-    {
-        parts.push(format!("**Trade-offs:** {}", ensure_sentence_end(t)));
-    }
-    parts.join("\n\n")
+        format!("**Trade-offs:** {}", ensure_sentence_end(tradeoffs)),
+    ]
+    .join("\n\n")
 }
 
 fn insert_dated_subsection_in_order(

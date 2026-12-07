@@ -294,8 +294,8 @@ pub fn render_project_decisions(project: &str, display_title: &str, date: &str) 
 > Active unresolved design or technical questions for {display_title}.\n\n\
 Track unresolved project-wide questions here until answered. Promote resolved architectural questions into the Decisions section below so future contributors understand the trade-offs.\n\n\
 ## Decisions | Recorded Choices\n\n\
-> Durable architectural and product decisions with context and trade-offs.\n\n\
-Record key decisions using short Context, Decision, and Trade-off paragraphs. Keep each choice scannable so you can revisit why the system was built this way months later.\n"
+> Durable architectural and product decisions with context, rationale, and trade-offs.\n\n\
+Record every dated `### YYYY-MM-DD | <Title>` decision using three separate paragraphs in order: `**Context:**`, `**Decision:**`, and `**Trade-offs:**`. Note rejected options in the decision and revisit triggers in the trade-offs so future contributors understand why the system works this way.\n"
     )
 }
 
@@ -359,8 +359,8 @@ Walk through the runtime path for {feature_title} step by step in clear prose. E
 > Primary source files, invariants, and edge cases to watch.\n\n\
 Identify the key source files responsible for {feature_title} and document non-obvious edge cases. Call out subtle invariants or failure modes with `[!warning]` or `[!important]` callouts.\n\n\
 ## Decisions | Choices & Open Questions\n\n\
-> Feature-level trade-offs and unresolved questions.\n\n\
-Record design choices specific to {feature_title} alongside any open questions that must be resolved before finishing the feature. Promote project-wide decisions to `03-decisions.md`.\n"
+> Feature-level decisions (`**Context:**`, `**Decision:**`, `**Trade-offs:**`) and unresolved questions.\n\n\
+Record dated `### YYYY-MM-DD | <Title>` decisions specific to {feature_title} with separate `**Context:**`, `**Decision:**`, and `**Trade-offs:**` paragraphs, alongside any open questions that must be resolved before finishing. Promote project-wide decisions to `03-decisions.md`.\n"
     )
 }
 

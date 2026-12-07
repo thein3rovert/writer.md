@@ -392,3 +392,110 @@ fn decision_paragraphs_many_questions_and_chronological_updates_pass_strict_chec
         .assert()
         .success();
 }
+
+#[test]
+fn enforces_required_tradeoffs_and_strict_decision_structure_on_cli_and_section_writes() {
+    let tmp = TempDir::new().unwrap();
+    let (vault, cfg, repo) = setup_project_with_feature(&tmp);
+    let impl_path = vault
+        .join("project")
+        .join("demo")
+        .join("features")
+        .join("01-sync-engine")
+        .join("implementation.md");
+
+    // 1. `decision add` without `--tradeoffs` fails CLI argument parsing
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "decision",
+            "add",
+            "--feature",
+            "sync-engine",
+            "--title",
+            "Missing Tradeoffs",
+            "--context",
+            "Need a sync cadence.",
+            "--decision",
+            "Run every 60 seconds.",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--tradeoffs"));
+
+    // 2. `question resolve --promote-decision` without `--tradeoffs` fails CLI argument parsing
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "add",
+            "Should sync retry on 429?",
+            "--feature",
+            "sync-engine",
+        ])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "resolve",
+            "429",
+            "--feature",
+            "sync-engine",
+            "--answer",
+            "Yes, retry with jitter.",
+            "--promote-decision",
+            "Retry 429 Responses",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--tradeoffs"));
+
+    // 3. `section append` with a dated decision missing `**Trade-offs:**` fails `decision-structure`
+    let before = fs::read_to_string(&impl_path).unwrap();
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "section",
+            "append",
+            "feature:sync-engine/implementation",
+            "--section",
+            "Decisions",
+            "--content",
+            "### 2026-12-07 | Incomplete Entry\n\n**Context:** Background context.\n\n**Decision:** Chose option A.",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("decision-structure"))
+        .stderr(predicate::str::contains("**Trade-offs:**"));
+    assert_eq!(fs::read_to_string(&impl_path).unwrap(), before);
+
+    // 4. `section append` with complete Context / Decision / Trade-offs succeeds cleanly
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "section",
+            "append",
+            "feature:sync-engine/implementation",
+            "--section",
+            "Decisions",
+            "--content",
+            "### 2026-12-07 | Complete Entry\n\n**Context:** Background context.\n\n**Decision:** Chose option A over option B.\n\n**Trade-offs:** Revisit if payload size doubles.",
+        ])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["check", "--strict"])
+        .assert()
+        .success();
+}

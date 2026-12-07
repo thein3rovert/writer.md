@@ -76,6 +76,7 @@ pub struct LintConfig {
     pub bullet_hygiene: Severity,
     #[serde(alias = "angle_placeholders")]
     pub raw_angle_placeholders: Severity,
+    pub decision_structure: Severity,
     pub paragraph_length: Severity,
     pub section_length: Severity,
 
@@ -104,6 +105,7 @@ impl Default for LintConfig {
             diagram_context: Severity::Error,
             bullet_hygiene: Severity::Error,
             raw_angle_placeholders: Severity::Error,
+            decision_structure: Severity::Error,
             paragraph_length: Severity::Warn,
             section_length: Severity::Warn,
             approved_callouts: vec![
@@ -148,6 +150,7 @@ pub struct LintRuleOverrides {
     pub bullet_hygiene: Option<Severity>,
     #[serde(alias = "angle_placeholders")]
     pub raw_angle_placeholders: Option<Severity>,
+    pub decision_structure: Option<Severity>,
     pub paragraph_length: Option<Severity>,
     pub section_length: Option<Severity>,
 
@@ -194,6 +197,9 @@ impl LintConfig {
         }
         if let Some(v) = overrides.raw_angle_placeholders {
             self.raw_angle_placeholders = v;
+        }
+        if let Some(v) = overrides.decision_structure {
+            self.decision_structure = v;
         }
         if let Some(v) = overrides.paragraph_length {
             self.paragraph_length = v;
@@ -286,6 +292,13 @@ impl LintReport {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecisionField {
+    Context,
+    Decision,
+    TradeOffs,
+}
+
 #[derive(Debug, Clone)]
 enum SectionBlock {
     SubHeading {
@@ -297,6 +310,7 @@ enum SectionBlock {
         raw_text_for_sentences: String,
         starts_with_bold_label: Option<String>,
         is_structured_label: bool,
+        decision_field: Option<DecisionField>,
         line: usize,
     },
     BlockQuote {
@@ -666,12 +680,14 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
                         &para_text,
                     );
                     let is_structured_label = is_structured_label_paragraph(&para_leading_strong);
+                    let decision_field = detect_decision_field(&para_leading_strong, &para_text);
                     if let Some(sec) = sections.last_mut() {
                         sec.blocks.push(SectionBlock::Paragraph {
                             text: para_text.trim().to_string(),
                             raw_text_for_sentences: para_sentence_text.trim().to_string(),
                             starts_with_bold_label,
                             is_structured_label,
+                            decision_field,
                             line: para_line,
                         });
                     }
@@ -1118,6 +1134,7 @@ fn check_section_rules(
                 starts_with_bold_label,
                 is_structured_label,
                 line,
+                ..
             } => {
                 chunk_words += count_words(text);
 
@@ -1195,6 +1212,130 @@ fn check_section_rules(
     }
 
     flush_word_budget(chunk_words, current_subheading, diagnostics);
+
+    if category == "decisions" {
+        check_decision_structure(file, sec, config, diagnostics);
+    }
+}
+
+fn check_decision_structure(
+    file: &str,
+    sec: &SectionGroup,
+    config: &LintConfig,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if config.decision_structure == Severity::Off {
+        return;
+    }
+
+    let mut current_decision: Option<(&str, usize, Vec<DecisionField>)> = None;
+
+    let flush_decision = |entry: Option<(&str, usize, Vec<DecisionField>)>,
+                          diagnostics: &mut Vec<Diagnostic>| {
+        let Some((heading, line, fields)) = entry else {
+            return;
+        };
+
+        let ctx_pos = fields.iter().position(|f| *f == DecisionField::Context);
+        let dec_pos = fields.iter().position(|f| *f == DecisionField::Decision);
+        let trd_pos = fields.iter().position(|f| *f == DecisionField::TradeOffs);
+
+        let mut missing = Vec::new();
+        if ctx_pos.is_none() {
+            missing.push("**Context:**");
+        }
+        if dec_pos.is_none() {
+            missing.push("**Decision:**");
+        }
+        if trd_pos.is_none() {
+            missing.push("**Trade-offs:**");
+        }
+
+        let hint = "Format every dated decision entry with three separate paragraphs in order: `**Context:** ...`, `**Decision:** ...` (note rejected options when relevant), and `**Trade-offs:** ...` (note risks or revisit triggers).".to_string();
+
+        if !missing.is_empty() {
+            push_diag(
+                diagnostics,
+                file,
+                line,
+                "decision-structure",
+                config.decision_structure,
+                format!(
+                    "Decision entry `### {heading}` is missing required paragraph(s): {}.",
+                    missing.join(", ")
+                ),
+                hint,
+            );
+        } else if let (Some(c), Some(d), Some(t)) = (ctx_pos, dec_pos, trd_pos)
+            && !(c < d && d < t)
+        {
+            push_diag(
+                diagnostics,
+                file,
+                line,
+                "decision-structure",
+                config.decision_structure,
+                format!(
+                    "Decision entry `### {heading}` must order paragraphs as **Context:** -> **Decision:** -> **Trade-offs:**."
+                ),
+                hint,
+            );
+        }
+    };
+
+    for block in &sec.blocks {
+        match block {
+            SectionBlock::SubHeading { heading, line } => {
+                flush_decision(current_decision.take(), diagnostics);
+                if is_dated_decision_heading(heading) {
+                    current_decision = Some((heading.as_str(), *line, Vec::new()));
+                }
+            }
+            SectionBlock::Paragraph { decision_field, .. } => {
+                if let Some((_, _, ref mut fields)) = current_decision
+                    && let Some(field) = decision_field
+                {
+                    fields.push(*field);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    flush_decision(current_decision, diagnostics);
+}
+
+fn is_dated_decision_heading(heading: &str) -> bool {
+    let Some((left, _)) = heading.split_once('|') else {
+        return false;
+    };
+    let date = left.trim();
+    date.len() == 10 && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+}
+
+fn detect_decision_field(leading_strong: &str, full_para_text: &str) -> Option<DecisionField> {
+    let strong = leading_strong.trim();
+    if strong.is_empty() {
+        return None;
+    }
+    let rest = full_para_text.trim().strip_prefix(strong)?.trim_start();
+    let body = if strong.ends_with(':') {
+        rest
+    } else if let Some(after_colon) = rest.strip_prefix(':') {
+        after_colon.trim_start()
+    } else {
+        return None;
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let normalized = strong.trim_end_matches(':').trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "context" => Some(DecisionField::Context),
+        "decision" => Some(DecisionField::Decision),
+        "trade-offs" => Some(DecisionField::TradeOffs),
+        _ => None,
+    }
 }
 
 fn push_diag(
@@ -2080,17 +2221,23 @@ tags:
 
 **Decision:** Keep each entry concise.
 
+**Trade-offs:** Long context must stay focused.
+
 ### 2026-12-02 | Decision Two
 
 **Context:** {medium_body}done.
 
 **Decision:** Count words per H3 entry.
 
+**Trade-offs:** Allows long logs while keeping individual entries readable.
+
 ### 2026-12-03 | Decision Three
 
 **Context:** {medium_body}done.
 
 **Decision:** Preserve full-section limits when no H3 exists.
+
+**Trade-offs:** Prose sections still stay concise.
 "
         );
         let ok_report = lint_markdown("03-decisions.md", &many_decisions, &LintConfig::default());
@@ -2192,5 +2339,123 @@ All configuration stays local to the vault. Avoid raw <port> placeholders in pro
         assert!(ph_diags[0].hint.contains("`ztp-<lowercase serial>`"));
         assert!(ph_diags[1].message.contains("<port>"));
         assert!(ph_diags[1].hint.contains("`<port>`"));
+    }
+
+    #[test]
+    fn enforces_strict_decision_structure_on_dated_entries_only() {
+        // 1. Valid dated decision in feature implementation alongside a `### Questions | ...` group passes cleanly
+        let valid_impl = "\
+---
+title: Lab Onboarding — Implementation
+type: feature-implementation
+project: ztp
+feature: 01-lab-onboarding
+status: in-progress
+created: 2026-12-05
+updated: 2026-12-07
+tags:
+  - ztp
+---
+
+# Lab Onboarding — Implementation
+
+## Walkthrough | End-to-End Flow
+
+Switches download the target image and apply the base template during onboarding. Each step validates cleanly before saving state.
+
+## Details | Key Files & Edge Cases
+
+The installer prompts depend on release family rather than upgrade direction. Keep lab logs updated after each run.
+
+## Decisions | Choices & Open Questions
+
+Record dated decisions below alongside open questions. Promote project-wide choices to `03-decisions.md`.
+
+### 2026-12-07 | No separate same-family upgrade run on lab 010
+
+**Context:** The ZTP install is proven as a downgrade on lab 010, and the image download ran on 2026-12-05. An upgrade run from 17.15.03 to 17.15.6 was offered.
+
+**Decision:** Owner, 2026-12-07: skip the 17.15.03 upgrade run because it is the same release family. Rejected raising the target to 17.18.04 for a test run.
+
+**Trade-offs:** No lab run has gone upward through ZTP yet. Revisit if the factory version turns out to be 17.15.6 or newer.
+
+### Questions | AAA and RADIUS
+
+- [ ] Confirm factory image version on new switches.
+";
+        let ok_report = lint_markdown(
+            "features/01-lab-onboarding/implementation.md",
+            valid_impl,
+            &LintConfig::default(),
+        );
+        assert_eq!(ok_report.diagnostics, Vec::new());
+
+        // 2. Missing Trade-offs, wrong order, and unlabelled decision all trigger `decision-structure`
+        let bad_decisions = "\
+---
+title: Demo — Decisions
+type: decisions
+project: demo
+status: in-progress
+created: 2026-12-05
+updated: 2026-12-07
+tags:
+  - demo
+---
+
+# Demo — Decisions
+
+## Questions | Open Questions
+
+- [ ] Tracked here.
+
+## Decisions | Recorded Choices
+
+### 2026-12-05 | Missing Trade-offs
+
+**Context:** Background context for the first entry.
+
+**Decision:** Picked option A over option B.
+
+### 2026-12-06 | Wrong Order
+
+**Decision:** Put decision first by mistake.
+
+**Context:** Context came second.
+
+**Trade-offs:** Harder to scan quickly.
+
+### 2026-12-07 | Unlabelled Blob
+
+Everything was merged into one plain paragraph without any bold labels. That makes it hard to tell context from trade-offs.
+";
+        let bad_report = lint_markdown("03-decisions.md", bad_decisions, &LintConfig::default());
+        let dec_diags: Vec<&Diagnostic> = bad_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == "decision-structure")
+            .collect();
+        assert_eq!(dec_diags.len(), 3, "unexpected diagnostics: {dec_diags:?}");
+        assert!(dec_diags[0].message.contains("**Trade-offs:**"));
+        assert!(dec_diags[1].message.contains("**Context:** -> **Decision:** -> **Trade-offs:**"));
+        assert!(
+            dec_diags[2]
+                .message
+                .contains("**Context:**, **Decision:**, **Trade-offs:**")
+        );
+
+        // 3. TOML severity override `off` silences `decision-structure`
+        let mut off_cfg = LintConfig::default();
+        off_cfg.apply_overrides(&LintRuleOverrides {
+            decision_structure: Some(Severity::Off),
+            ..Default::default()
+        });
+        let off_report = lint_markdown("03-decisions.md", bad_decisions, &off_cfg);
+        assert!(
+            !off_report
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "decision-structure")
+        );
     }
 }
