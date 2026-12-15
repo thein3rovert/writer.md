@@ -8,7 +8,7 @@ use crate::editor::{
 use crate::error::{Result, WriterError};
 use crate::lifecycle::{
     AddQuestionInput, DecisionInput, ResolveQuestionInput, add_decision, add_feature_update,
-    add_question, finish_feature, resolve_question,
+    add_question, finish_feature, resolve_question, sync_questions_index,
 };
 use crate::linter::LintReport;
 use crate::markdown::QuestionPriority;
@@ -338,7 +338,7 @@ pub enum QuestionAction {
 
         /// Reason or context explaining why this question matters
         #[arg(long)]
-        reason: Option<String>,
+        reason: String,
 
         /// Target a specific feature's implementation.md instead of project 03-decisions.md
         #[arg(long)]
@@ -372,6 +372,16 @@ pub enum QuestionAction {
         /// Override date (YYYY-MM-DD)
         #[arg(long)]
         date: Option<String>,
+    },
+    /// Sync all feature questions into the fenced rollup index inside 03-decisions.md
+    Sync {
+        /// Override date (YYYY-MM-DD)
+        #[arg(long)]
+        date: Option<String>,
+
+        /// Compact plain-text output for AI agents and scripts
+        #[arg(long)]
+        plain: bool,
     },
 }
 
@@ -1365,7 +1375,7 @@ fn run_question(action: QuestionAction, opts: RunOpts<'_>) -> Result<()> {
                 &AddQuestionInput {
                     question: &text,
                     priority,
-                    reason: reason.as_deref(),
+                    reason: &reason,
                     feature: feature.as_deref(),
                     date: &resolved_date,
                 },
@@ -1380,6 +1390,12 @@ fn run_question(action: QuestionAction, opts: RunOpts<'_>) -> Result<()> {
                     result.relative_path,
                     result.question
                 );
+                if result.index_synced {
+                    println!("  synced: 03-decisions.md");
+                }
+                if let Some(warn) = &result.index_sync_warning {
+                    eprintln!("Warning: {warn}");
+                }
             }
             Ok(())
         }
@@ -1414,6 +1430,43 @@ fn run_question(action: QuestionAction, opts: RunOpts<'_>) -> Result<()> {
                 if let Some(promoted) = &result.promoted_decision {
                     println!("  promoted decision: {}", promoted.heading);
                 }
+                if result.index_synced {
+                    println!("  synced: 03-decisions.md");
+                }
+                if let Some(warn) = &result.index_sync_warning {
+                    eprintln!("Warning: {warn}");
+                }
+            }
+            Ok(())
+        }
+        QuestionAction::Sync { date, plain } => {
+            let resolved_date = resolve_date(date.as_deref())?;
+            let result = sync_questions_index(project_dir, &resolved_date, &ctx.lint_config)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            } else if plain {
+                println!(
+                    "synced={} total={} open={} resolved={} high={}",
+                    result.relative_path,
+                    result.feature_question_count,
+                    result.open_count,
+                    result.resolved_count,
+                    result.high_count
+                );
+            } else if result.changed {
+                println!(
+                    "Synced {} feature question(s) ({} open, {} resolved; {} high) into {}",
+                    result.feature_question_count,
+                    result.open_count,
+                    result.resolved_count,
+                    result.high_count,
+                    result.relative_path
+                );
+            } else {
+                println!(
+                    "{} is already up to date ({} feature question(s)).",
+                    result.relative_path, result.feature_question_count
+                );
             }
             Ok(())
         }

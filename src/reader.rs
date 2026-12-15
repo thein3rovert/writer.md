@@ -553,6 +553,18 @@ pub fn active_rules(cfg: &LintConfig) -> RulesDocument {
             description: "Enforces three separate labelled paragraphs (`**Context:**`, `**Decision:**`, `**Trade-offs:**`) under every dated `### YYYY-MM-DD | ...` entry inside `Decisions` sections.",
         },
         LintRuleSpec {
+            id: "question-structure",
+            severity: cfg.question_structure.as_str().to_string(),
+            threshold: "Require collapsible `<details><summary>` block and `**Why:**` reason on every question".to_string(),
+            description: "Ensures every recorded question uses a collapsible `<details><summary>` block and explains why it matters via `**Why:**`.",
+        },
+        LintRuleSpec {
+            id: "questions-index-sync",
+            severity: cfg.questions_index_sync.as_str().to_string(),
+            threshold: "Every feature question must be synced into `03-decisions.md`".to_string(),
+            description: "Flags feature questions in `features/*/implementation.md` that are missing or out of sync with the Feature Questions index in `03-decisions.md`.",
+        },
+        LintRuleSpec {
             id: "paragraph-length",
             severity: cfg.paragraph_length.as_str().to_string(),
             threshold: format!(
@@ -628,7 +640,7 @@ pub fn agent_instructions() -> &'static str {
         "### Update Lifecycle\n",
         "- **Start a feature:** `writer feature new <slug> --title \"<Title>\"`\n",
         "- **Edit narrative docs safely:** prefer `writer section set <target> --section <Category>` or `writer section append` over full-file `writer write` so existing context is preserved.\n",
-        "- **Log progress & decisions:** use `writer update add <feature>`, `writer decision add` (requires `--context`, `--decision`, and `--tradeoffs`), and `writer question add|resolve` (`--priority high|low`, `--reason`, and `--promote-decision` + `--tradeoffs` when an answer becomes a durable choice).\n",
+        "- **Log progress & decisions:** use `writer update add <feature>`, `writer decision add` (requires `--context`, `--decision`, and `--tradeoffs`), and `writer question add|resolve|sync` (`--priority high|low`, `--reason`, auto-synced into `03-decisions.md`, and `--promote-decision` + `--tradeoffs` when an answer becomes a durable choice).\n",
         "- **Document non-trivial fixes:** `writer fix new <slug> --feature <feature>`\n",
         "- **Finish a feature:** resolve all feature open questions, then run `writer feature finish <slug> --summary \"<what shipped>\"` (add `--arch-changed` if `01-architecture.md` needs review).\n\n",
         "### Writing Standards & Lint Recovery\n",
@@ -636,6 +648,7 @@ pub fn agent_instructions() -> &'static str {
         "- Open narrative sections with prose (2–5 sentences following Context -> Explanation -> Outcome), not bullet lists.\n",
         "- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block, collapsible `> [!example]- <Title>` callout, or `<details><summary>...</summary></details>` block; add prose next to diagrams; wrap `<placeholder>` tokens in backticks; use structured callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]-`) instead of `**Warning:**`.\n",
         "- Format every dated `### YYYY-MM-DD | <Title>` decision inside `Decisions` sections with three separate paragraphs in order: `**Context:**`, `**Decision:**`, and `**Trade-offs:**`.\n",
+        "- Record every question via `writer question add \"<question>\" --reason \"<why>\"` (collapsible `<details>` + `**Why:**` required; feature questions auto-sync into `03-decisions.md`, or run `writer question sync`).\n",
         "- If a command exits with `LINT_FAILED`, no file was modified—fix every reported line/rule using its `hint` and retry, or run `writer check` to verify the whole project.\n\n",
         "</CRITICAL_INSTRUCTION>\n",
         "<!-- WRITER.MD GUIDELINES END -->\n"

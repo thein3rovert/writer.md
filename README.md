@@ -13,7 +13,7 @@ Every edit is lint-checked against your writing rules before it touches a file.
 &nbsp;
 <img alt="Binary: writer" src="https://img.shields.io/badge/CLI-writer-d97706?style=for-the-badge" />
 &nbsp;
-<img alt="AST Linter: pulldown-cmark" src="https://img.shields.io/badge/AST%20Linter-13%20rules-1d63ed?style=for-the-badge" />
+<img alt="AST Linter: pulldown-cmark" src="https://img.shields.io/badge/AST%20Linter-15%20rules-1d63ed?style=for-the-badge" />
 &nbsp;
 <img alt="Markdown" src="https://img.shields.io/badge/Works%20With-Any%20Markdown%20Tool-3aa55d?style=for-the-badge&logo=markdown&logoColor=white" />
 &nbsp;
@@ -122,14 +122,15 @@ writer update add auth-flow --title "Added Refresh Rotation" --summary "..."
 writer decision add --title "Ed25519 Tokens" --context "..." --decision "..." --tradeoffs "..."
 writer question add "Should retries back off exponentially?" --feature auth-flow --priority high --reason "Prevents thundering-herd spikes on upstream outages."
 writer question resolve "back off" --feature auth-flow --answer "Yes, 3 attempts max" --promote-decision "Retry Backoff Policy" --tradeoffs "Caps total wait time while risking early failure during longer outages."
+writer question sync   # refreshes the auto-synced feature questions index in 03-decisions.md
 writer feature finish auth-flow --summary "Shipped auth flow with refresh rotation."
 ```
 
 ## Writing rules
 
-`writer` enforces 13 deterministic AST lint rules (`error` blocks writes; `warn` prints advisories and blocks under `--strict`):
+`writer` enforces 15 deterministic AST lint rules (`error` blocks writes; `warn` prints advisories and blocks under `--strict`):
 
-- **Structure:** required YAML frontmatter (`frontmatter-schema`), ordered H2 sections per doc type (`required-sections`), `Category | Clear Title` headings (`heading-format`), and strict `**Context:**` / `**Decision:**` / `**Trade-offs:**` paragraphs on dated decision entries (`decision-structure`).
+- **Structure:** required YAML frontmatter (`frontmatter-schema`), ordered H2 sections per doc type (`required-sections`), `Category | Clear Title` headings (`heading-format`), strict `**Context:**` / `**Decision:**` / `**Trade-offs:**` paragraphs on dated decision entries (`decision-structure`), collapsible `<details>` + `**Why:**` reasons on questions (`question-structure`), and synced feature-question index checks against `03-decisions.md` (`questions-index-sync`).
 - **Readability:** prose-first narrative openings (`prose-first`), scannable bullet limits on narrative lists with checklists exempt (`bullet-hygiene`), adjacent prose on diagrams (`diagram-context`), sentence bounds (`paragraph-length`), and per-section or per-`###` word budgets (`section-length`).
 - **Callouts, placeholders, and examples:** approved callout types with no `**Warning:**` bold hacks (`callout-types`), collapsible `> [!example]- <Title>` callouts (`collapsible-examples`), bare `<placeholder>` detection outside code (`raw-angle-placeholders`), and concrete examples on Concepts, Definitions, and Usage sections via code blocks, `[!example]-` callouts, or `<details><summary>` (`require-examples`).
 
@@ -148,6 +149,8 @@ example_collapse_mode = "collapsed" # "collapsed" | "any"
 example_style = "any"               # "any" | "callout" | "details"
 raw_angle_placeholders = "error"
 decision_structure = "error"
+question_structure = "error"
+questions_index_sync = "error"
 max_bullets_per_list = 6
 ```
 

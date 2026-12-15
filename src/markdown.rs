@@ -40,6 +40,9 @@ pub struct SectionSlice {
     pub content: String,
 }
 
+pub const QUESTIONS_INDEX_START: &str = "<!-- WRITER:QUESTIONS-INDEX START -->";
+pub const QUESTIONS_INDEX_END: &str = "<!-- WRITER:QUESTIONS-INDEX END -->";
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord, Default, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum QuestionPriority {
@@ -336,11 +339,25 @@ pub fn extract_questions(
         }
 
         let mut active_fence: Option<(char, usize)> = None;
+        let mut in_synced_index = false;
         let mut idx = heading.start_line;
         let limit = heading.end_line.min(lines.len());
 
         while idx < limit {
             let trimmed = lines[idx].trim_start();
+            let trimmed_both = trimmed.trim_end();
+            if in_synced_index {
+                if trimmed_both == QUESTIONS_INDEX_END {
+                    in_synced_index = false;
+                }
+                idx += 1;
+                continue;
+            }
+            if trimmed_both == QUESTIONS_INDEX_START {
+                in_synced_index = true;
+                idx += 1;
+                continue;
+            }
             if let Some((fence_char, fence_len)) = active_fence {
                 if let Some((c, len)) = detect_fence_marker(trimmed)
                     && c == fence_char
@@ -388,12 +405,17 @@ pub fn extract_questions(
 
             if let Some((resolved, rest)) = parsed {
                 let (priority, cleaned) = parse_priority_prefix(rest.trim());
-                if !cleaned.is_empty() {
+                let (text, answer) = if resolved {
+                    split_legacy_resolved(cleaned)
+                } else {
+                    (cleaned, None)
+                };
+                if !text.is_empty() {
                     results.push(QuestionItem {
-                        text: cleaned.to_string(),
+                        text: text.to_string(),
                         priority,
                         reason: None,
-                        answer: None,
+                        answer: answer.map(ToOwned::to_owned),
                         line: idx + 1,
                         end_line: idx + 1,
                         is_details_block: false,
@@ -535,6 +557,23 @@ fn strip_resolved_suffix(text: &str) -> &str {
         return trimmed[..idx].trim_end();
     }
     trimmed
+}
+
+fn split_legacy_resolved(text: &str) -> (&str, Option<&str>) {
+    if let Some((q, tail)) = text.split_once(" — Resolved (")
+        && let Some((_, ans)) = tail.split_once("): ")
+    {
+        let ans_trimmed = ans.trim();
+        return (
+            q.trim(),
+            if ans_trimmed.is_empty() {
+                None
+            } else {
+                Some(ans_trimmed)
+            },
+        );
+    }
+    (text, None)
 }
 
 pub fn extract_open_questions(markdown: &str, source_label: &str) -> Vec<OpenQuestion> {
@@ -781,5 +820,31 @@ Regular collapsible example block.
         assert!(!items[3].is_details_block);
         assert_eq!(items[3].priority, QuestionPriority::Low);
         assert_eq!(items[3].text, "Legacy default-priority question?");
+    }
+
+    #[test]
+    fn extract_questions_skips_synced_index_block_to_prevent_double_counting() {
+        let md = "\
+## Questions | Open Questions
+
+<details>
+<summary>[ ] [high] Project-wide question?</summary>
+
+</details>
+
+<!-- WRITER:QUESTIONS-INDEX START -->
+### Feature Questions | Synced Index
+
+<details>
+<summary>[ ] [high] Feature question mirrored here? (01-auth)</summary>
+
+**Source:** [[features/01-auth/implementation|01-auth]] (L42)
+
+</details>
+<!-- WRITER:QUESTIONS-INDEX END -->
+";
+        let items = extract_questions(md, "03-decisions.md", None);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "Project-wide question?");
     }
 }

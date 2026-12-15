@@ -2,8 +2,8 @@ use crate::editor::append_section_body;
 use crate::error::{Result, WriterError};
 use crate::linter::{LintConfig, lint_markdown};
 use crate::markdown::{
-    QuestionPriority, extract_open_questions, extract_questions, extract_section,
-    update_frontmatter_field,
+    QUESTIONS_INDEX_END, QUESTIONS_INDEX_START, QuestionItem, QuestionPriority,
+    extract_open_questions, extract_questions, extract_section, update_frontmatter_field,
 };
 use crate::scaffold::validate_slug;
 use crate::schema::{
@@ -33,6 +33,9 @@ pub struct QuestionAddResult {
     pub priority: QuestionPriority,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    pub index_synced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_sync_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,6 +45,20 @@ pub struct QuestionResolveResult {
     pub resolved_question: String,
     pub answer: String,
     pub promoted_decision: Option<AppendEntryResult>,
+    pub index_synced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_sync_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QuestionsSyncResult {
+    pub relative_path: String,
+    pub path: PathBuf,
+    pub feature_question_count: usize,
+    pub open_count: usize,
+    pub resolved_count: usize,
+    pub high_count: usize,
+    pub changed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,7 +85,7 @@ pub struct DecisionInput<'a> {
 pub struct AddQuestionInput<'a> {
     pub question: &'a str,
     pub priority: QuestionPriority,
-    pub reason: Option<&'a str>,
+    pub reason: &'a str,
     pub feature: Option<&'a str>,
     pub date: &'a str,
 }
@@ -207,11 +224,7 @@ pub fn add_question(
     lint_cfg: &LintConfig,
 ) -> Result<QuestionAddResult> {
     let question = require_non_empty(input.question, "question add")?;
-    let reason = input
-        .reason
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ensure_sentence_end);
+    let reason = ensure_sentence_end(require_non_empty(input.reason, "question add --reason")?);
 
     let (rel, section_name) = match input.feature {
         Some(feat) => {
@@ -240,29 +253,45 @@ pub fn add_question(
         source,
     })?;
 
-    let block = match &reason {
-        Some(why) => format!(
-            "<details>\n<summary>[ ] [{}] {question}</summary>\n\n**Why:** {why}\n\n</details>",
-            input.priority.as_str()
-        ),
-        None => format!(
-            "<details>\n<summary>[ ] [{}] {question}</summary>\n\n</details>",
-            input.priority.as_str()
-        ),
+    let block = format!(
+        "<details>\n<summary>[ ] [{}] {question}</summary>\n\n**Why:** {reason}\n\n</details>",
+        input.priority.as_str()
+    );
+    let candidate = if input.feature.is_none() && existing.contains(QUESTIONS_INDEX_START) {
+        insert_before_questions_index(&existing, &block, input.date)
+    } else {
+        let (appended, _) =
+            append_section_body(&existing, section_name, &block, input.date, &path)?;
+        appended
     };
-    let (candidate, _) = append_section_body(&existing, section_name, &block, input.date, &path)?;
     validate_before_save(&rel, &candidate, lint_cfg)?;
     fs::write(&path, &candidate).map_err(|source| WriterError::IoWrite {
         path: path.clone(),
         source,
     })?;
 
+    let (index_synced, index_sync_warning) = if input.feature.is_some() {
+        match sync_questions_index(project_dir, input.date, lint_cfg) {
+            Ok(_) => (true, None),
+            Err(err) => (
+                false,
+                Some(format!(
+                    "Could not auto-sync 03-decisions.md ({err}); run `writer question sync` after resolving it."
+                )),
+            ),
+        }
+    } else {
+        (false, None)
+    };
+
     Ok(QuestionAddResult {
         relative_path: rel,
         path,
         question: question.to_string(),
         priority: input.priority,
-        reason,
+        reason: Some(reason),
+        index_synced,
+        index_sync_warning,
     })
 }
 
@@ -410,13 +439,277 @@ pub fn resolve_question(
         source,
     })?;
 
+    let (index_synced, index_sync_warning) = if input.feature.is_some() {
+        match sync_questions_index(project_dir, input.date, lint_cfg) {
+            Ok(_) => (true, None),
+            Err(err) => (
+                false,
+                Some(format!(
+                    "Could not auto-sync 03-decisions.md ({err}); run `writer question sync` after resolving it."
+                )),
+            ),
+        }
+    } else {
+        (false, None)
+    };
+
     Ok(QuestionResolveResult {
         relative_path: rel,
         path,
         resolved_question: matched.text.clone(),
         answer: answer.to_string(),
         promoted_decision,
+        index_synced,
+        index_sync_warning,
     })
+}
+
+pub fn sync_questions_index(
+    project_dir: &Path,
+    date: &str,
+    lint_cfg: &LintConfig,
+) -> Result<QuestionsSyncResult> {
+    let decisions_path = project_dir.join(PROJECT_DECISIONS_FILE);
+    if !decisions_path.is_file() {
+        return Err(WriterError::NoteNotFound {
+            target: PROJECT_DECISIONS_FILE.to_string(),
+            path: decisions_path,
+        });
+    }
+
+    let existing = fs::read_to_string(&decisions_path).map_err(|source| WriterError::IoRead {
+        path: decisions_path.clone(),
+        source,
+    })?;
+
+    let mut feature_questions = collect_feature_questions(project_dir)?;
+    feature_questions.sort_by(|a, b| {
+        a.resolved
+            .cmp(&b.resolved)
+            .then_with(|| a.priority.cmp(&b.priority))
+            .then_with(|| a.source.cmp(&b.source))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+
+    let open_count = feature_questions.iter().filter(|q| !q.resolved).count();
+    let resolved_count = feature_questions.len() - open_count;
+    let high_count = feature_questions
+        .iter()
+        .filter(|q| q.priority == QuestionPriority::High)
+        .count();
+
+    let rendered_block = if feature_questions.is_empty() {
+        None
+    } else {
+        Some(render_questions_index_block(&feature_questions))
+    };
+
+    let (candidate, changed) = upsert_questions_index(
+        &existing,
+        rendered_block.as_deref(),
+        date,
+        &decisions_path,
+    )?;
+
+    if changed {
+        validate_before_save(PROJECT_DECISIONS_FILE, &candidate, lint_cfg)?;
+        fs::write(&decisions_path, &candidate).map_err(|source| WriterError::IoWrite {
+            path: decisions_path.clone(),
+            source,
+        })?;
+    }
+
+    Ok(QuestionsSyncResult {
+        relative_path: PROJECT_DECISIONS_FILE.to_string(),
+        path: decisions_path,
+        feature_question_count: feature_questions.len(),
+        open_count,
+        resolved_count,
+        high_count,
+        changed,
+    })
+}
+
+fn collect_feature_questions(project_dir: &Path) -> Result<Vec<QuestionItem>> {
+    let mut collected = Vec::new();
+    let features_dir = project_dir.join("features");
+    if !features_dir.is_dir() {
+        return Ok(collected);
+    }
+
+    let mut slugs: Vec<String> = fs::read_dir(&features_dir)
+        .map_err(|source| WriterError::IoRead {
+            path: features_dir.clone(),
+            source,
+        })?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    slugs.sort();
+
+    for slug in slugs {
+        let rel = format!("features/{slug}/{FEATURE_IMPLEMENTATION_FILE}");
+        let path = project_dir.join(&rel);
+        if path.is_file() {
+            let raw = fs::read_to_string(&path).map_err(|source| WriterError::IoRead {
+                path,
+                source,
+            })?;
+            collected.extend(extract_questions(&raw, &rel, Some(&slug)));
+        }
+    }
+
+    Ok(collected)
+}
+
+pub(crate) fn format_synced_question_summary(q: &QuestionItem) -> String {
+    let slug = q.feature.as_deref().unwrap_or("feature");
+    let marker = if q.resolved { "x" } else { " " };
+    let status_suffix = if q.resolved {
+        format!(" ({slug}, Resolved)")
+    } else {
+        format!(" ({slug})")
+    };
+    format!(
+        "<summary>[{marker}] [{}] {}{status_suffix}</summary>",
+        q.priority.as_str(),
+        q.text
+    )
+}
+
+fn render_questions_index_block(questions: &[QuestionItem]) -> String {
+    let mut parts = vec![
+        QUESTIONS_INDEX_START.to_string(),
+        "### Feature Questions | Synced Index".to_string(),
+        String::new(),
+        "> Auto-synced from `features/*/implementation.md`. Edit or resolve these in their feature notes or via `writer question --feature <slug>`.".to_string(),
+    ];
+
+    for q in questions {
+        let slug = q.feature.as_deref().unwrap_or("feature");
+        let wiki_target = q.source.strip_suffix(".md").unwrap_or(&q.source);
+
+        parts.push(String::new());
+        parts.push("<details>".to_string());
+        parts.push(format_synced_question_summary(q));
+        parts.push(String::new());
+        parts.push(format!("**Source:** [[{wiki_target}|{slug}]] (L{})", q.line));
+        if let Some(why) = &q.reason {
+            parts.push(String::new());
+            parts.push(format!("**Why:** {why}"));
+        }
+        if let Some(ans) = &q.answer {
+            parts.push(String::new());
+            parts.push(format!("**Answer:** {ans}"));
+        }
+        parts.push(String::new());
+        parts.push("</details>".to_string());
+    }
+
+    parts.push(QUESTIONS_INDEX_END.to_string());
+    parts.join("\n")
+}
+
+fn upsert_questions_index(
+    markdown: &str,
+    rendered_block: Option<&str>,
+    date: &str,
+    path: &Path,
+) -> Result<(String, bool)> {
+    let normalized = markdown.replace("\r\n", "\n");
+    let lines: Vec<String> = normalized.lines().map(ToOwned::to_owned).collect();
+
+    let start_pos = lines
+        .iter()
+        .position(|l| l.trim() == QUESTIONS_INDEX_START);
+    let end_pos = start_pos.and_then(|s| {
+        lines[s..]
+            .iter()
+            .position(|l| l.trim() == QUESTIONS_INDEX_END)
+            .map(|rel| s + rel)
+    });
+
+    if let (Some(start), Some(end)) = (start_pos, end_pos) {
+        let existing_block = lines[start..=end].join("\n");
+        if let Some(new_block) = rendered_block {
+            if existing_block == new_block {
+                return Ok((normalized, false));
+            }
+            let new_lines: Vec<String> = new_block.lines().map(ToOwned::to_owned).collect();
+            let mut rebuilt = Vec::with_capacity(lines.len() + new_lines.len());
+            rebuilt.extend_from_slice(&lines[..start]);
+            rebuilt.extend(new_lines);
+            rebuilt.extend_from_slice(&lines[end + 1..]);
+            let mut out = rebuilt.join("\n");
+            out.push('\n');
+            return Ok((update_frontmatter_field(&out, "updated", date), true));
+        }
+
+        // Remove the existing synced block cleanly when no feature questions remain
+        let mut before: Vec<String> = lines[..start].to_vec();
+        while before.last().is_some_and(|l| l.trim().is_empty()) {
+            before.pop();
+        }
+        let mut after_idx = end + 1;
+        while after_idx < lines.len() && lines[after_idx].trim().is_empty() {
+            after_idx += 1;
+        }
+        let mut rebuilt = before;
+        if after_idx < lines.len() {
+            rebuilt.push(String::new());
+            rebuilt.extend_from_slice(&lines[after_idx..]);
+        }
+        let mut out = rebuilt.join("\n");
+        out.push('\n');
+        return Ok((update_frontmatter_field(&out, "updated", date), true));
+    }
+
+    let Some(new_block) = rendered_block else {
+        return Ok((normalized, false));
+    };
+
+    let (appended, _) = append_section_body(
+        &normalized,
+        "Questions | Open Questions",
+        new_block,
+        date,
+        path,
+    )?;
+    Ok((appended, true))
+}
+
+fn insert_before_questions_index(markdown: &str, entry_block: &str, date: &str) -> String {
+    let normalized = markdown.replace("\r\n", "\n");
+    let lines: Vec<String> = normalized.lines().map(ToOwned::to_owned).collect();
+    let Some(start) = lines
+        .iter()
+        .position(|l| l.trim() == QUESTIONS_INDEX_START)
+    else {
+        return normalized;
+    };
+
+    let mut before: Vec<String> = lines[..start].to_vec();
+    while before.last().is_some_and(|l| l.trim().is_empty()) {
+        before.pop();
+    }
+
+    let entry_lines: Vec<String> = entry_block
+        .trim_matches('\n')
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect();
+
+    let mut rebuilt = Vec::with_capacity(lines.len() + entry_lines.len() + 3);
+    rebuilt.extend(before);
+    rebuilt.push(String::new());
+    rebuilt.extend(entry_lines);
+    rebuilt.push(String::new());
+    rebuilt.extend_from_slice(&lines[start..]);
+
+    let mut out = rebuilt.join("\n");
+    out.push('\n');
+    update_frontmatter_field(&out, "updated", date)
 }
 
 pub fn finish_feature(

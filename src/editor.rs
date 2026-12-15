@@ -1,6 +1,10 @@
 use crate::error::{Result, WriterError};
-use crate::linter::{LintConfig, LintReport, lint_markdown};
-use crate::markdown::{extract_section, update_frontmatter_field};
+use crate::lifecycle::format_synced_question_summary;
+use crate::linter::{Diagnostic, LintConfig, LintReport, Severity, lint_markdown};
+use crate::markdown::{
+    QUESTIONS_INDEX_END, QUESTIONS_INDEX_START, extract_questions, extract_section,
+    update_frontmatter_field,
+};
 use crate::schema::{
     FEATURE_IMPLEMENTATION_FILE, FEATURE_OVERVIEW_FILE, FEATURE_UPDATES_FILE,
     PROJECT_ARCHITECTURE_FILE, PROJECT_CHANGELOG_FILE, PROJECT_DECISIONS_FILE,
@@ -232,12 +236,30 @@ pub fn check_notes(
     let mut total_errors = 0usize;
     let mut total_warnings = 0usize;
 
+    let synced_index_block = if lint_cfg.questions_index_sync != Severity::Off {
+        read_synced_questions_index_block(project_dir)
+    } else {
+        None
+    };
+
     for note in notes {
         let content = fs::read_to_string(&note.path).map_err(|source| WriterError::IoRead {
             path: note.path.clone(),
             source,
         })?;
-        let report = lint_markdown(&note.relative_path, &content, lint_cfg);
+        let mut report = lint_markdown(&note.relative_path, &content, lint_cfg);
+        if lint_cfg.questions_index_sync != Severity::Off
+            && let Some(slug) = feature_slug_from_impl_rel(&note.relative_path)
+        {
+            check_feature_questions_synced(
+                &note.relative_path,
+                slug,
+                &content,
+                synced_index_block.as_deref(),
+                lint_cfg.questions_index_sync,
+                &mut report,
+            );
+        }
         total_errors += report.error_count;
         total_warnings += report.warning_count;
         reports.push(report);
@@ -251,6 +273,76 @@ pub fn check_notes(
         passed,
         reports,
     })
+}
+
+fn read_synced_questions_index_block(project_dir: &Path) -> Option<String> {
+    let decisions_path = project_dir.join(PROJECT_DECISIONS_FILE);
+    let raw = fs::read_to_string(decisions_path).ok()?;
+    let start = raw.find(QUESTIONS_INDEX_START)?;
+    let end_rel = raw[start..].find(QUESTIONS_INDEX_END)?;
+    Some(raw[start..start + end_rel + QUESTIONS_INDEX_END.len()].to_string())
+}
+
+fn feature_slug_from_impl_rel(rel: &str) -> Option<&str> {
+    let rest = rel.strip_prefix("features/")?;
+    let suffix = format!("/{FEATURE_IMPLEMENTATION_FILE}");
+    let slug = rest.strip_suffix(&suffix)?;
+    if !slug.is_empty() && !slug.contains('/') {
+        Some(slug)
+    } else {
+        None
+    }
+}
+
+fn check_feature_questions_synced(
+    rel: &str,
+    slug: &str,
+    content: &str,
+    synced_index_block: Option<&str>,
+    severity: Severity,
+    report: &mut LintReport,
+) {
+    let questions = extract_questions(content, rel, Some(slug));
+    if questions.is_empty() {
+        return;
+    }
+
+    let mut added = false;
+    for q in questions {
+        let expected_summary = format_synced_question_summary(&q);
+        let is_present = synced_index_block.is_some_and(|blk| blk.contains(&expected_summary));
+        if !is_present {
+            report.diagnostics.push(Diagnostic {
+                file: rel.to_string(),
+                line: q.line,
+                rule: "questions-index-sync".to_string(),
+                severity,
+                message: format!(
+                    "Feature question `{}` is missing or out of sync in `03-decisions.md`.",
+                    q.text
+                ),
+                hint: "Run `writer question sync` to update the Feature Questions index in `03-decisions.md`."
+                    .to_string(),
+            });
+            added = true;
+        }
+    }
+
+    if added {
+        report
+            .diagnostics
+            .sort_by(|a, b| a.line.cmp(&b.line).then_with(|| a.rule.cmp(&b.rule)));
+        report.error_count = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count();
+        report.warning_count = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Warn)
+            .count();
+    }
 }
 
 fn collect_check_targets(

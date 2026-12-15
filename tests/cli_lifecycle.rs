@@ -105,6 +105,8 @@ fn structured_updates_decisions_and_question_promotion_format_cleanly() {
             "question",
             "add",
             "Should strict lint mode block warnings by default?",
+            "--reason",
+            "Need to balance strictness with smooth agent iteration",
             "--date",
             "2026-12-06",
         ])
@@ -165,6 +167,8 @@ fn feature_finish_blocks_on_open_questions_then_updates_status_and_changelog_ato
             "question",
             "add",
             "How should concurrent sync writes lock the folder?",
+            "--reason",
+            "Concurrent runs could corrupt partial state files",
             "--feature",
             "sync-engine",
             "--date",
@@ -324,6 +328,8 @@ fn decision_paragraphs_many_questions_and_chronological_updates_pass_strict_chec
                 "question",
                 "add",
                 &format!("Open question number {idx} for sync engine?"),
+                "--reason",
+                "Tracks unresolved design constraint before rollout",
                 "--feature",
                 "sync-engine",
                 "--date",
@@ -437,6 +443,8 @@ fn enforces_required_tradeoffs_and_strict_decision_structure_on_cli_and_section_
             "question",
             "add",
             "Should sync retry on 429?",
+            "--reason",
+            "Upstream API enforces per-minute rate limits",
             "--feature",
             "sync-engine",
         ])
@@ -520,7 +528,13 @@ fn question_list_filters_open_resolved_all_feature_priority_and_collapsible_deta
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
-        .args(["question", "add", "Which storage backend should we standardize on?"])
+        .args([
+            "question",
+            "add",
+            "Which storage backend should we standardize on?",
+            "--reason",
+            "Affects backup tooling and local setup across repos",
+        ])
         .assert()
         .success();
 
@@ -556,7 +570,12 @@ fn question_list_filters_open_resolved_all_feature_priority_and_collapsible_deta
         .assert()
         .success();
 
-    // Also add a legacy `- [ ]` checklist question directly to verify backward compatibility
+    // Also add a legacy `- [ ]` checklist question directly (with `question_structure = "off"` for legacy-repo compat)
+    fs::write(
+        repo.join(".writer.toml"),
+        "project = \"demo\"\n\n[rules]\nquestion_structure = \"off\"\n",
+    )
+    .unwrap();
     let mut impl_raw = fs::read_to_string(&impl_path).unwrap();
     impl_raw.push_str("\n- [ ] Legacy plain checklist question?\n");
     fs::write(&impl_path, impl_raw).unwrap();
@@ -708,6 +727,216 @@ fn question_list_filters_open_resolved_all_feature_priority_and_collapsible_deta
         .stderr(predicate::str::contains("NOTE_NOT_FOUND"));
 
     // 9. Entire project with collapsible details questions passes strict AST lint check
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["check", "--strict"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn feature_questions_auto_sync_into_decisions_without_double_counting() {
+    let tmp = TempDir::new().unwrap();
+    let (vault, cfg, repo) = setup_project_with_feature(&tmp);
+    let decisions_path = vault.join("project").join("demo").join("03-decisions.md");
+    let impl_path = vault
+        .join("project")
+        .join("demo")
+        .join("features")
+        .join("01-sync-engine")
+        .join("implementation.md");
+
+    // 0. `question add` without `--reason` fails CLI argument parsing
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "add",
+            "Question missing reason?",
+            "--feature",
+            "sync-engine",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--reason"));
+
+    // 1. Add a high-priority feature question -> auto-syncs into 03-decisions.md
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "add",
+            "Which retry cap should sync enforce?",
+            "--feature",
+            "sync-engine",
+            "--priority",
+            "high",
+            "--reason",
+            "Prevents runaway retry loops on 5xx spikes",
+            "--date",
+            "2026-12-15",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("synced: 03-decisions.md"));
+
+    let decisions = fs::read_to_string(&decisions_path).unwrap();
+    assert!(decisions.contains("<!-- WRITER:QUESTIONS-INDEX START -->"));
+    assert!(decisions.contains("### Feature Questions | Synced Index"));
+    assert!(decisions.contains(
+        "<summary>[ ] [high] Which retry cap should sync enforce? (01-sync-engine)</summary>"
+    ));
+    assert!(decisions.contains("**Source:** [[features/01-sync-engine/implementation|01-sync-engine]]"));
+    assert!(decisions.contains("**Why:** Prevents runaway retry loops on 5xx spikes."));
+    assert!(decisions.contains("<!-- WRITER:QUESTIONS-INDEX END -->"));
+
+    // 2. Add a project-wide question -> must insert ABOVE the synced index marker
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "add",
+            "Should project metrics use OpenTelemetry?",
+            "--reason",
+            "Keeps telemetry portable across observability backends",
+            "--date",
+            "2026-12-15",
+        ])
+        .assert()
+        .success();
+
+    let decisions_after_proj = fs::read_to_string(&decisions_path).unwrap();
+    let proj_pos = decisions_after_proj
+        .find("Should project metrics use OpenTelemetry?")
+        .unwrap();
+    let index_pos = decisions_after_proj
+        .find("<!-- WRITER:QUESTIONS-INDEX START -->")
+        .unwrap();
+    assert!(
+        proj_pos < index_pos,
+        "Expected project-wide question above synced index:\n{decisions_after_proj}"
+    );
+
+    // 3. Zero double-counting in `question list` and `status` (exactly 2 open questions total)
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "list", "--all", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"open_count\": 2"))
+        .stdout(predicate::str::contains("\"resolved_count\": 0"));
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["status", "--plain"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("open_questions: 2"));
+
+    // 4. Resolving the feature question auto-updates the synced block in 03-decisions.md
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "resolve",
+            "retry cap",
+            "--feature",
+            "sync-engine",
+            "--answer",
+            "Cap retries at 3 attempts with jitter",
+            "--date",
+            "2026-12-15",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("synced: 03-decisions.md"));
+
+    let decisions_resolved = fs::read_to_string(&decisions_path).unwrap();
+    assert!(decisions_resolved.contains(
+        "<summary>[x] [high] Which retry cap should sync enforce? (01-sync-engine, Resolved)</summary>"
+    ));
+    assert!(decisions_resolved.contains("**Answer:** Cap retries at 3 attempts with jitter."));
+
+    // 5. Explicit `writer question sync` is idempotent when already up to date
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "sync"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("already up to date"));
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "sync", "--plain"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "synced=03-decisions.md total=1 open=0 resolved=1 high=1",
+        ));
+
+    // 6. A feature question appended via `section append` without syncing MUST be flagged by `writer check`
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "section",
+            "append",
+            "feature:sync-engine/implementation",
+            "--section",
+            "Decisions",
+            "--content",
+            "<details>\n<summary>[ ] [low] Unsynced manual question?</summary>\n\n**Why:** Added directly via section append.\n\n</details>",
+        ])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("questions-index-sync"))
+        .stderr(predicate::str::contains("Unsynced manual question?"))
+        .stderr(predicate::str::contains("writer question sync"));
+
+    // 7. A `<details>` question without `**Why:**` MUST be blocked by `question-structure`
+    let before_bad = fs::read_to_string(&impl_path).unwrap();
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "section",
+            "append",
+            "feature:sync-engine/implementation",
+            "--section",
+            "Decisions",
+            "--content",
+            "<details>\n<summary>[ ] [low] Question with no why?</summary>\n\n</details>",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("question-structure"))
+        .stderr(predicate::str::contains("**Why:**"));
+    assert_eq!(fs::read_to_string(&impl_path).unwrap(), before_bad);
+
+    // 8. Running `writer question sync` fixes `questions-index-sync` and passes `writer check --strict`
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "sync"])
+        .assert()
+        .success();
+
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)

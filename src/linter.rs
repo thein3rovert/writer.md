@@ -1,4 +1,4 @@
-use crate::markdown::parse_frontmatter;
+use crate::markdown::{extract_questions, parse_frontmatter};
 use crate::schema::{DocStatus, DocType};
 use chrono::NaiveDate;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -77,6 +77,8 @@ pub struct LintConfig {
     #[serde(alias = "angle_placeholders")]
     pub raw_angle_placeholders: Severity,
     pub decision_structure: Severity,
+    pub question_structure: Severity,
+    pub questions_index_sync: Severity,
     pub paragraph_length: Severity,
     pub section_length: Severity,
 
@@ -106,6 +108,8 @@ impl Default for LintConfig {
             bullet_hygiene: Severity::Error,
             raw_angle_placeholders: Severity::Error,
             decision_structure: Severity::Error,
+            question_structure: Severity::Error,
+            questions_index_sync: Severity::Error,
             paragraph_length: Severity::Warn,
             section_length: Severity::Warn,
             approved_callouts: vec![
@@ -151,6 +155,8 @@ pub struct LintRuleOverrides {
     #[serde(alias = "angle_placeholders")]
     pub raw_angle_placeholders: Option<Severity>,
     pub decision_structure: Option<Severity>,
+    pub question_structure: Option<Severity>,
+    pub questions_index_sync: Option<Severity>,
     pub paragraph_length: Option<Severity>,
     pub section_length: Option<Severity>,
 
@@ -200,6 +206,12 @@ impl LintConfig {
         }
         if let Some(v) = overrides.decision_structure {
             self.decision_structure = v;
+        }
+        if let Some(v) = overrides.question_structure {
+            self.question_structure = v;
+        }
+        if let Some(v) = overrides.questions_index_sync {
+            self.questions_index_sync = v;
         }
         if let Some(v) = overrides.paragraph_length {
             self.paragraph_length = v;
@@ -811,6 +823,9 @@ pub fn lint_markdown(file: &str, markdown: &str, config: &LintConfig) -> LintRep
     // Raw angle-bracket placeholder check outside fenced code blocks and inline code spans
     check_raw_angle_placeholders(file, body_slice, line_offset, config, &mut diagnostics);
 
+    // Question structure check: require collapsible `<details>` block and `**Why:**` reason
+    check_question_structure(file, markdown, config, &mut diagnostics);
+
     diagnostics.sort_by(|a, b| a.line.cmp(&b.line).then_with(|| a.rule.cmp(&b.rule)));
 
     let error_count = diagnostics
@@ -1303,6 +1318,49 @@ fn check_decision_structure(
     }
 
     flush_decision(current_decision, diagnostics);
+}
+
+fn check_question_structure(
+    file: &str,
+    markdown: &str,
+    config: &LintConfig,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if config.question_structure == Severity::Off {
+        return;
+    }
+
+    for q in extract_questions(markdown, file, None) {
+        if !q.is_details_block {
+            push_diag(
+                diagnostics,
+                file,
+                q.line,
+                "question-structure",
+                config.question_structure,
+                format!(
+                    "Question `{}` must use a collapsible `<details><summary>` block with a `**Why:**` reason.",
+                    q.text
+                ),
+                "Record questions via `writer question add \"<question>\" --reason \"<why>\"` (or wrap in `<details><summary>[ ] [low|high] <question></summary>` with a `**Why:** <reason>` line)."
+                    .to_string(),
+            );
+        } else if q.reason.is_none() {
+            push_diag(
+                diagnostics,
+                file,
+                q.line,
+                "question-structure",
+                config.question_structure,
+                format!(
+                    "Question `{}` is missing a `**Why:**` reason inside its `<details>` block.",
+                    q.text
+                ),
+                "Add a `**Why:** <reason>` line inside the `<details>` block explaining why this question matters."
+                    .to_string(),
+            );
+        }
+    }
 }
 
 fn is_dated_decision_heading(heading: &str) -> bool {
@@ -2240,7 +2298,13 @@ tags:
 **Trade-offs:** Prose sections still stay concise.
 "
         );
-        let ok_report = lint_markdown("03-decisions.md", &many_decisions, &LintConfig::default());
+        // Legacy checklist test: turn off `question_structure` here so we specifically assert
+        // zero `bullet-hygiene` and zero `section-length` diagnostics for 8 checklist items + 3x180w H3s
+        let legacy_q_cfg = LintConfig {
+            question_structure: Severity::Off,
+            ..Default::default()
+        };
+        let ok_report = lint_markdown("03-decisions.md", &many_decisions, &legacy_q_cfg);
         assert_eq!(
             ok_report.diagnostics,
             Vec::new(),
@@ -2381,7 +2445,12 @@ Record dated decisions below alongside open questions. Promote project-wide choi
 
 ### Questions | AAA and RADIUS
 
-- [ ] Confirm factory image version on new switches.
+<details>
+<summary>[ ] [high] Confirm factory image version on new switches.</summary>
+
+**Why:** Determines whether ZTP runs an upgrade or downgrade path.
+
+</details>
 ";
         let ok_report = lint_markdown(
             "features/01-lab-onboarding/implementation.md",
@@ -2457,5 +2526,56 @@ Everything was merged into one plain paragraph without any bold labels. That mak
                 .iter()
                 .any(|d| d.rule == "decision-structure")
         );
+    }
+
+    #[test]
+    fn enforces_question_structure_with_collapsible_details_and_why() {
+        let doc = "\
+---
+title: Demo — Decisions
+type: decisions
+project: demo
+status: in-progress
+created: 2026-12-05
+updated: 2026-12-15
+tags:
+  - demo
+---
+
+# Demo — Decisions
+
+## Questions | Open Questions
+
+Track active questions below. Promote durable answers to Decisions.
+
+<details>
+<summary>[ ] [high] Valid question with reason?</summary>
+
+**Why:** Blocks production rollout until answered.
+
+</details>
+
+<details>
+<summary>[ ] [low] Missing reason inside details?</summary>
+
+</details>
+
+- [ ] Bare legacy checklist question?
+
+## Decisions | Recorded Choices
+
+Record durable choices below with Context, Decision, and Trade-offs.
+";
+        let report = lint_markdown("03-decisions.md", doc, &LintConfig::default());
+        let q_diags: Vec<&Diagnostic> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == "question-structure")
+            .collect();
+        assert_eq!(q_diags.len(), 2, "unexpected diagnostics: {q_diags:?}");
+        assert!(q_diags[0].message.contains("Missing reason inside details?"));
+        assert!(q_diags[0].message.contains("**Why:**"));
+        assert!(q_diags[1].message.contains("Bare legacy checklist question?"));
+        assert!(q_diags[1].message.contains("<details><summary>"));
     }
 }
