@@ -1,8 +1,8 @@
 use crate::error::{Result, WriterError};
 use crate::linter::LintConfig;
 use crate::markdown::{
-    Frontmatter, HeadingEntry, OpenQuestion, QuestionItem, SectionSlice, extract_open_questions,
-    extract_outline, extract_questions, extract_section, parse_frontmatter,
+    Frontmatter, HeadingEntry, OpenQuestion, QuestionItem, QuestionPriority, SectionSlice,
+    extract_open_questions, extract_outline, extract_questions, extract_section, parse_frontmatter,
 };
 use crate::scaffold::validate_slug;
 use crate::schema::{
@@ -57,10 +57,13 @@ pub enum QuestionFilter {
 pub struct QuestionListReport {
     pub project: String,
     pub filter: QuestionFilter,
+    pub priority: Option<QuestionPriority>,
     pub feature: Option<String>,
     pub project_only: bool,
     pub open_count: usize,
     pub resolved_count: usize,
+    pub high_count: usize,
+    pub low_count: usize,
     pub questions: Vec<QuestionItem>,
 }
 
@@ -248,6 +251,7 @@ pub fn list_questions(
     feature: Option<&str>,
     project_only: bool,
     filter: QuestionFilter,
+    priority: Option<QuestionPriority>,
 ) -> Result<QuestionListReport> {
     let mut collected = Vec::new();
     let mut resolved_feature = None;
@@ -311,25 +315,42 @@ pub fn list_questions(
         }
     }
 
-    let questions: Vec<QuestionItem> = collected
+    let mut questions: Vec<QuestionItem> = collected
         .into_iter()
         .filter(|q| match filter {
             QuestionFilter::Open => !q.resolved,
             QuestionFilter::Resolved => q.resolved,
             QuestionFilter::All => true,
         })
+        .filter(|q| priority.is_none_or(|p| q.priority == p))
         .collect();
+
+    // Keep source grouping intact while floating high-priority questions to the top of each group
+    questions.sort_by(|a, b| {
+        a.source
+            .cmp(&b.source)
+            .then_with(|| a.priority.cmp(&b.priority))
+            .then_with(|| a.line.cmp(&b.line))
+    });
 
     let open_count = questions.iter().filter(|q| !q.resolved).count();
     let resolved_count = questions.len() - open_count;
+    let high_count = questions
+        .iter()
+        .filter(|q| q.priority == QuestionPriority::High)
+        .count();
+    let low_count = questions.len() - high_count;
 
     Ok(QuestionListReport {
         project: project_slug.to_string(),
         filter,
+        priority,
         feature: resolved_feature,
         project_only,
         open_count,
         resolved_count,
+        high_count,
+        low_count,
         questions,
     })
 }
@@ -599,7 +620,7 @@ pub fn agent_instructions() -> &'static str {
         "- If this repository also uses `backlog.md`, use `backlog` strictly for tasks and planning — **do not use `backlog.md`'s document section (`backlog doc` / `backlog/docs/`) for project documentation.** Always check existing docs and record updates via `writer`.\n\n",
         "### Orient Before Writing\n",
         "- `writer status --plain` — check project status, active features, and unresolved open questions.\n",
-        "- `writer question list --plain` — list open questions (filter with `--feature <slug>`, `--project-only`, `--all`, or `--resolved`).\n",
+        "- `writer question list --plain` — list open questions (filter with `--feature <slug>`, `--project-only`, `--priority high|low`, `--all`, or `--resolved`).\n",
         "- `writer list --plain` — list base docs, features, and fix notes.\n",
         "- `writer outline <target> --plain` — inspect headings and line ranges before reading or editing.\n",
         "- `writer view <target> --section <Category>` — read only the section you need.\n",
@@ -607,7 +628,7 @@ pub fn agent_instructions() -> &'static str {
         "### Update Lifecycle\n",
         "- **Start a feature:** `writer feature new <slug> --title \"<Title>\"`\n",
         "- **Edit narrative docs safely:** prefer `writer section set <target> --section <Category>` or `writer section append` over full-file `writer write` so existing context is preserved.\n",
-        "- **Log progress & decisions:** use `writer update add <feature>`, `writer decision add` (requires `--context`, `--decision`, and `--tradeoffs`), and `writer question add|resolve` (pass `--promote-decision` + `--tradeoffs` when an answer becomes a durable choice).\n",
+        "- **Log progress & decisions:** use `writer update add <feature>`, `writer decision add` (requires `--context`, `--decision`, and `--tradeoffs`), and `writer question add|resolve` (`--priority high|low`, `--reason`, and `--promote-decision` + `--tradeoffs` when an answer becomes a durable choice).\n",
         "- **Document non-trivial fixes:** `writer fix new <slug> --feature <feature>`\n",
         "- **Finish a feature:** resolve all feature open questions, then run `writer feature finish <slug> --summary \"<what shipped>\"` (add `--arch-changed` if `01-architecture.md` needs review).\n\n",
         "### Writing Standards & Lint Recovery\n",

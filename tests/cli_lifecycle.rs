@@ -134,7 +134,12 @@ fn structured_updates_decisions_and_question_promotion_format_cleanly() {
 
     let decisions = fs::read_to_string(project_dir.join("03-decisions.md")).unwrap();
     assert!(decisions.contains("### 2026-12-06 | Use Local Markdown Storage"));
-    assert!(decisions.contains("- [x] Should strict lint mode block warnings by default? — Resolved (2026-12-07):"));
+    assert!(decisions.contains(
+        "<summary>[x] [low] Should strict lint mode block warnings by default? (Resolved 2026-12-07)</summary>"
+    ));
+    assert!(decisions.contains(
+        "**Answer (2026-12-07):** Keep warnings non-blocking by default and require --strict to fail on warnings."
+    ));
     assert!(decisions.contains("### 2026-12-07 | Default Warning Behavior"));
 
     // Entire project still passes AST linter cleanly!
@@ -501,11 +506,17 @@ fn enforces_required_tradeoffs_and_strict_decision_structure_on_cli_and_section_
 }
 
 #[test]
-fn question_list_filters_open_resolved_all_feature_and_project_only() {
+fn question_list_filters_open_resolved_all_feature_priority_and_collapsible_details() {
     let tmp = TempDir::new().unwrap();
-    let (_vault, cfg, repo) = setup_project_with_feature(&tmp);
+    let (vault, cfg, repo) = setup_project_with_feature(&tmp);
+    let impl_path = vault
+        .join("project")
+        .join("demo")
+        .join("features")
+        .join("01-sync-engine")
+        .join("implementation.md");
 
-    // Add 1 project-wide question and 2 feature questions
+    // Add 1 project-wide low-priority question (default) and 2 feature questions (low first, then high with reason)
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
@@ -522,6 +533,8 @@ fn question_list_filters_open_resolved_all_feature_and_project_only() {
             "Should sync retry on 429?",
             "--feature",
             "sync-engine",
+            "--reason",
+            "Rate limits can occur during initial backfill",
         ])
         .assert()
         .success();
@@ -535,11 +548,20 @@ fn question_list_filters_open_resolved_all_feature_and_project_only() {
             "What batch size should sync use?",
             "--feature",
             "sync-engine",
+            "--priority",
+            "high",
+            "--reason",
+            "Large batches risk gateway timeouts in production",
         ])
         .assert()
         .success();
 
-    // Resolve one feature question
+    // Also add a legacy `- [ ]` checklist question directly to verify backward compatibility
+    let mut impl_raw = fs::read_to_string(&impl_path).unwrap();
+    impl_raw.push_str("\n- [ ] Legacy plain checklist question?\n");
+    fs::write(&impl_path, impl_raw).unwrap();
+
+    // Resolve one `<details>` feature question
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
@@ -550,28 +572,63 @@ fn question_list_filters_open_resolved_all_feature_and_project_only() {
             "--feature",
             "sync-engine",
             "--answer",
-            "Yes, retry 3 times with jitter.",
+            "Yes, retry 3 times with jitter",
             "--date",
             "2026-12-15",
         ])
         .assert()
         .success();
 
-    // 1. Default `question list` shows 2 open questions grouped by source, excluding resolved
-    writer_cmd()
+    // Verify `<details>` markdown structure in implementation.md
+    let impl_after = fs::read_to_string(&impl_path).unwrap();
+    assert!(impl_after.contains(
+        "<summary>[x] [low] Should sync retry on 429? (Resolved 2026-12-15)</summary>"
+    ));
+    assert!(impl_after.contains("**Why:** Rate limits can occur during initial backfill."));
+    assert!(impl_after.contains("**Answer (2026-12-15):** Yes, retry 3 times with jitter."));
+    assert!(impl_after.contains("<summary>[ ] [high] What batch size should sync use?</summary>"));
+
+    // 1. Default `question list` shows 3 open questions (1 high, 2 low), high sorted before low in feature group
+    let list_out = writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
         .args(["question", "list"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Open Questions (2):"))
+        .stdout(predicate::str::contains("Open Questions (3: 1 high, 2 low):"))
         .stdout(predicate::str::contains("03-decisions.md:"))
         .stdout(predicate::str::contains("Which storage backend should we standardize on?"))
         .stdout(predicate::str::contains("features/01-sync-engine/implementation.md:"))
-        .stdout(predicate::str::contains("What batch size should sync use?"))
-        .stdout(predicate::str::contains("Should sync retry on 429?").not());
+        .stdout(predicate::str::contains("[high]"))
+        .stdout(predicate::str::contains("Why: Large batches risk gateway timeouts in production."))
+        .stdout(predicate::str::contains("Legacy plain checklist question?"))
+        .stdout(predicate::str::contains("Should sync retry on 429?").not())
+        .get_output()
+        .stdout
+        .clone();
+    let list_text = String::from_utf8(list_out).unwrap();
+    let high_pos = list_text.find("What batch size should sync use?").unwrap();
+    let legacy_pos = list_text.find("Legacy plain checklist question?").unwrap();
+    assert!(
+        high_pos < legacy_pos,
+        "Expected high-priority question before low-priority question:\n{list_text}"
+    );
 
-    // 2. `--feature sync-engine --plain` resolves unnumbered shorthand and filters to that feature
+    // 2. `--priority high --plain` returns only high-priority open questions
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "list", "--priority", "high", "--plain"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "open high features/01-sync-engine/implementation.md:L",
+        ))
+        .stdout(predicate::str::contains("What batch size should sync use?"))
+        .stdout(predicate::str::contains("03-decisions.md").not())
+        .stdout(predicate::str::contains("Legacy plain checklist question?").not());
+
+    // 3. `--feature sync-engine --plain` resolves unnumbered shorthand and filters to that feature
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
@@ -579,33 +636,33 @@ fn question_list_filters_open_resolved_all_feature_and_project_only() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "open features/01-sync-engine/implementation.md:L",
+            "open high features/01-sync-engine/implementation.md:L",
         ))
-        .stdout(predicate::str::contains("What batch size should sync use?"))
         .stdout(predicate::str::contains("03-decisions.md").not());
 
-    // 3. `--project-only --plain` shows only 03-decisions.md
+    // 4. `--project-only --plain` shows only 03-decisions.md
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
         .args(["question", "list", "--project-only", "--plain"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("open 03-decisions.md:L"))
+        .stdout(predicate::str::contains("open low 03-decisions.md:L"))
         .stdout(predicate::str::contains("features/01-sync-engine").not());
 
-    // 4. `--resolved --plain` shows only resolved questions
+    // 5. `--resolved` shows resolved question with both Why and Answer
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
-        .args(["question", "list", "--resolved", "--plain"])
+        .args(["question", "list", "--resolved"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("resolved features/01-sync-engine/implementation.md:L"))
+        .stdout(predicate::str::contains("Resolved Questions (1):"))
         .stdout(predicate::str::contains("Should sync retry on 429?"))
-        .stdout(predicate::str::contains("What batch size should sync use?").not());
+        .stdout(predicate::str::contains("Why: Rate limits can occur during initial backfill."))
+        .stdout(predicate::str::contains("Answer: Yes, retry 3 times with jitter."));
 
-    // 5. `--all --json` includes open and resolved with accurate counts
+    // 6. `--all --json` includes open + resolved + priority counts + reason/answer fields
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
@@ -613,12 +670,35 @@ fn question_list_filters_open_resolved_all_feature_and_project_only() {
         .assert()
         .success()
         .stdout(predicate::str::contains("\"filter\": \"all\""))
-        .stdout(predicate::str::contains("\"open_count\": 2"))
+        .stdout(predicate::str::contains("\"open_count\": 3"))
         .stdout(predicate::str::contains("\"resolved_count\": 1"))
-        .stdout(predicate::str::contains("\"resolved\": true"))
-        .stdout(predicate::str::contains("\"resolved\": false"));
+        .stdout(predicate::str::contains("\"high_count\": 1"))
+        .stdout(predicate::str::contains("\"low_count\": 3"))
+        .stdout(predicate::str::contains("\"priority\": \"high\""))
+        .stdout(predicate::str::contains("\"reason\":"))
+        .stdout(predicate::str::contains("\"answer\":"));
 
-    // 6. Unknown feature exits non-zero cleanly
+    // 7. Resolving the legacy `- [ ]` question still works cleanly
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "resolve",
+            "Legacy plain",
+            "--feature",
+            "sync-engine",
+            "--answer",
+            "Handled cleanly",
+            "--date",
+            "2026-12-15",
+        ])
+        .assert()
+        .success();
+    let impl_final = fs::read_to_string(&impl_path).unwrap();
+    assert!(impl_final.contains("- [x] Legacy plain checklist question? — Resolved (2026-12-15): Handled cleanly"));
+
+    // 8. Unknown feature exits non-zero cleanly
     writer_cmd()
         .current_dir(&repo)
         .env("WRITER_MD_CONFIG", &cfg)
@@ -626,4 +706,12 @@ fn question_list_filters_open_resolved_all_feature_and_project_only() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("NOTE_NOT_FOUND"));
+
+    // 9. Entire project with collapsible details questions passes strict AST lint check
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["check", "--strict"])
+        .assert()
+        .success();
 }

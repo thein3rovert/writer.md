@@ -7,10 +7,11 @@ use crate::editor::{
 };
 use crate::error::{Result, WriterError};
 use crate::lifecycle::{
-    DecisionInput, ResolveQuestionInput, add_decision, add_feature_update, add_question,
-    finish_feature, resolve_question,
+    AddQuestionInput, DecisionInput, ResolveQuestionInput, add_decision, add_feature_update,
+    add_question, finish_feature, resolve_question,
 };
 use crate::linter::LintReport;
+use crate::markdown::QuestionPriority;
 use crate::reader::{
     QuestionFilter, active_rules, agent_instructions, list_feature_files, list_projects,
     list_questions, outline_note, read_project_status, view_note,
@@ -314,18 +315,30 @@ pub enum QuestionAction {
         #[arg(long, conflicts_with = "resolved")]
         all: bool,
 
-        /// Show only resolved questions (`- [x]`)
+        /// Show only resolved questions (`[x]`)
         #[arg(long, conflicts_with = "all")]
         resolved: bool,
+
+        /// Filter by priority level (`high` or `low`)
+        #[arg(long, value_enum)]
+        priority: Option<QuestionPriority>,
 
         /// Compact plain-text output for AI agents and scripts
         #[arg(long)]
         plain: bool,
     },
-    /// Add an open question to 03-decisions.md (or feature implementation.md with --feature)
+    /// Add a collapsible open question to 03-decisions.md (or feature implementation.md with --feature)
     Add {
         /// Question text
         text: String,
+
+        /// Urgency level (`high` or `low`; defaults to `low`)
+        #[arg(long, value_enum, default_value_t = QuestionPriority::Low)]
+        priority: QuestionPriority,
+
+        /// Reason or context explaining why this question matters
+        #[arg(long)]
+        reason: Option<String>,
 
         /// Target a specific feature's implementation.md instead of project 03-decisions.md
         #[arg(long)]
@@ -760,7 +773,13 @@ fn run_status(opts: RunOpts<'_>) -> Result<()> {
         println!("fixes: {}", status.fixes.len());
         println!("open_questions: {}", status.open_questions.len());
         for q in &status.open_questions {
-            println!("  question {}:L{} {}", q.source, q.line, q.text);
+            println!(
+                "  question {} {}:L{} {}",
+                q.priority.as_str(),
+                q.source,
+                q.line,
+                q.text
+            );
         }
         return Ok(());
     }
@@ -796,7 +815,13 @@ fn run_status(opts: RunOpts<'_>) -> Result<()> {
         println!("  (none)");
     } else {
         for q in &status.open_questions {
-            println!("  - [{}:L{}] {}", q.source, q.line, q.text);
+            println!(
+                "  - [{}] [{}:L{}] {}",
+                q.priority.as_str(),
+                q.source,
+                q.line,
+                q.text
+            );
         }
     }
 
@@ -1239,6 +1264,7 @@ fn run_question(action: QuestionAction, opts: RunOpts<'_>) -> Result<()> {
             project_only,
             all,
             resolved,
+            priority,
             plain,
         } => {
             let filter = if all {
@@ -1254,6 +1280,7 @@ fn run_question(action: QuestionAction, opts: RunOpts<'_>) -> Result<()> {
                 feature.as_deref(),
                 project_only,
                 filter,
+                priority,
             )?;
 
             if as_json {
@@ -1267,22 +1294,33 @@ fn run_question(action: QuestionAction, opts: RunOpts<'_>) -> Result<()> {
                 } else {
                     for q in &report.questions {
                         let state = if q.resolved { "resolved" } else { "open" };
-                        println!("{state} {}:L{} {}", q.source, q.line, q.text);
+                        println!(
+                            "{state} {} {}:L{} {}",
+                            q.priority.as_str(),
+                            q.source,
+                            q.line,
+                            q.text
+                        );
                     }
                 }
                 return Ok(());
             }
 
             let heading = match filter {
-                QuestionFilter::Open => format!("Open Questions ({}):", report.open_count),
+                QuestionFilter::Open => format!(
+                    "Open Questions ({}: {} high, {} low):",
+                    report.open_count, report.high_count, report.low_count
+                ),
                 QuestionFilter::Resolved => {
                     format!("Resolved Questions ({}):", report.resolved_count)
                 }
                 QuestionFilter::All => format!(
-                    "Questions ({} total: {} open, {} resolved):",
+                    "Questions ({} total: {} open, {} resolved; {} high, {} low):",
                     report.questions.len(),
                     report.open_count,
-                    report.resolved_count
+                    report.resolved_count,
+                    report.high_count,
+                    report.low_count
                 ),
             };
             println!("{heading}");
@@ -1299,27 +1337,49 @@ fn run_question(action: QuestionAction, opts: RunOpts<'_>) -> Result<()> {
                     current_source = Some(q.source.as_str());
                 }
                 let marker = if q.resolved { "x" } else { " " };
-                println!("  - [{marker}] [L{}] {}", q.line, q.text);
+                println!(
+                    "  - [{marker}] [{}] [L{}] {}",
+                    q.priority.as_str(),
+                    q.line,
+                    q.text
+                );
+                if let Some(why) = &q.reason {
+                    println!("        Why: {why}");
+                }
+                if let Some(ans) = &q.answer {
+                    println!("        Answer: {ans}");
+                }
             }
             Ok(())
         }
         QuestionAction::Add {
             text,
+            priority,
+            reason,
             feature,
             date,
         } => {
             let resolved_date = resolve_date(date.as_deref())?;
             let result = add_question(
                 project_dir,
-                &text,
-                feature.as_deref(),
-                &resolved_date,
+                &AddQuestionInput {
+                    question: &text,
+                    priority,
+                    reason: reason.as_deref(),
+                    feature: feature.as_deref(),
+                    date: &resolved_date,
+                },
                 &ctx.lint_config,
             )?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&result).unwrap());
             } else {
-                println!("Added open question to {}: {}", result.relative_path, result.question);
+                println!(
+                    "Added [{}] open question to {}: {}",
+                    result.priority.as_str(),
+                    result.relative_path,
+                    result.question
+                );
             }
             Ok(())
         }

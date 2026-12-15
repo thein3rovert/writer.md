@@ -120,7 +120,7 @@ writer check --strict
 ```bash
 writer update add auth-flow --title "Added Refresh Rotation" --summary "..."
 writer decision add --title "Ed25519 Tokens" --context "..." --decision "..." --tradeoffs "..."
-writer question add "Should retries back off exponentially?" --feature auth-flow
+writer question add "Should retries back off exponentially?" --feature auth-flow --priority high --reason "Prevents thundering-herd spikes on upstream outages."
 writer question resolve "back off" --feature auth-flow --answer "Yes, 3 attempts max" --promote-decision "Retry Backoff Policy" --tradeoffs "Caps total wait time while risking early failure during longer outages."
 writer feature finish auth-flow --summary "Shipped auth flow with refresh rotation."
 ```

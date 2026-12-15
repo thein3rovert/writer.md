@@ -1,7 +1,10 @@
 use crate::editor::append_section_body;
 use crate::error::{Result, WriterError};
 use crate::linter::{LintConfig, lint_markdown};
-use crate::markdown::{extract_open_questions, extract_section, update_frontmatter_field};
+use crate::markdown::{
+    QuestionPriority, extract_open_questions, extract_questions, extract_section,
+    update_frontmatter_field,
+};
 use crate::scaffold::validate_slug;
 use crate::schema::{
     DocStatus, FEATURE_IMPLEMENTATION_FILE, FEATURE_OVERVIEW_FILE, FEATURE_UPDATES_FILE,
@@ -27,6 +30,9 @@ pub struct QuestionAddResult {
     pub relative_path: String,
     pub path: PathBuf,
     pub question: String,
+    pub priority: QuestionPriority,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,6 +61,14 @@ pub struct DecisionInput<'a> {
     pub context: &'a str,
     pub decision: &'a str,
     pub tradeoffs: &'a str,
+    pub feature: Option<&'a str>,
+    pub date: &'a str,
+}
+
+pub struct AddQuestionInput<'a> {
+    pub question: &'a str,
+    pub priority: QuestionPriority,
+    pub reason: Option<&'a str>,
     pub feature: Option<&'a str>,
     pub date: &'a str,
 }
@@ -189,14 +203,17 @@ pub fn add_decision(
 
 pub fn add_question(
     project_dir: &Path,
-    question: &str,
-    feature: Option<&str>,
-    date: &str,
+    input: &AddQuestionInput<'_>,
     lint_cfg: &LintConfig,
 ) -> Result<QuestionAddResult> {
-    let question = require_non_empty(question, "question add")?;
+    let question = require_non_empty(input.question, "question add")?;
+    let reason = input
+        .reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ensure_sentence_end);
 
-    let (rel, section_name) = match feature {
+    let (rel, section_name) = match input.feature {
         Some(feat) => {
             let slug = resolve_feature_slug(project_dir, feat)?;
             (
@@ -223,8 +240,17 @@ pub fn add_question(
         source,
     })?;
 
-    let bullet = format!("- [ ] {question}");
-    let (candidate, _) = append_section_body(&existing, section_name, &bullet, date, &path)?;
+    let block = match &reason {
+        Some(why) => format!(
+            "<details>\n<summary>[ ] [{}] {question}</summary>\n\n**Why:** {why}\n\n</details>",
+            input.priority.as_str()
+        ),
+        None => format!(
+            "<details>\n<summary>[ ] [{}] {question}</summary>\n\n</details>",
+            input.priority.as_str()
+        ),
+    };
+    let (candidate, _) = append_section_body(&existing, section_name, &block, input.date, &path)?;
     validate_before_save(&rel, &candidate, lint_cfg)?;
     fs::write(&path, &candidate).map_err(|source| WriterError::IoWrite {
         path: path.clone(),
@@ -235,6 +261,8 @@ pub fn add_question(
         relative_path: rel,
         path,
         question: question.to_string(),
+        priority: input.priority,
+        reason,
     })
 }
 
@@ -267,7 +295,10 @@ pub fn resolve_question(
         source,
     })?;
 
-    let open = extract_open_questions(&existing, &rel);
+    let open: Vec<_> = extract_questions(&existing, &rel, None)
+        .into_iter()
+        .filter(|q| !q.resolved)
+        .collect();
     let query_lower = query.to_ascii_lowercase();
     let matches: Vec<_> = open
         .iter()
@@ -296,10 +327,38 @@ pub fn resolve_question(
     let matched = matches[0];
     let mut lines: Vec<String> = existing.lines().map(ToOwned::to_owned).collect();
     let target_idx = matched.line - 1;
-    lines[target_idx] = format!(
-        "- [x] {} — Resolved ({}): {}",
-        matched.text, input.date, answer
-    );
+    if matched.is_details_block {
+        lines[target_idx] = format!(
+            "<summary>[x] [{}] {} (Resolved {})</summary>",
+            matched.priority.as_str(),
+            matched.text,
+            input.date
+        );
+        let close_idx = matched.end_line - 1;
+        let answer_line = format!(
+            "**Answer ({}):** {}",
+            input.date,
+            ensure_sentence_end(answer)
+        );
+        let needs_leading_blank = close_idx > 0 && !lines[close_idx - 1].trim().is_empty();
+        let mut insert_lines = Vec::with_capacity(3);
+        if needs_leading_blank {
+            insert_lines.push(String::new());
+        }
+        insert_lines.push(answer_line);
+        insert_lines.push(String::new());
+        lines.splice(close_idx..close_idx, insert_lines);
+    } else {
+        let prio_prefix = if matched.priority == QuestionPriority::High {
+            "[high] "
+        } else {
+            ""
+        };
+        lines[target_idx] = format!(
+            "- [x] {prio_prefix}{} — Resolved ({}): {}",
+            matched.text, input.date, answer
+        );
+    }
 
     let mut candidate = lines.join("\n");
     candidate.push('\n');
@@ -321,7 +380,10 @@ pub fn resolve_question(
         } else {
             "Decisions | Recorded Choices"
         };
-        let context = format!("Question raised: {}", matched.text);
+        let context = match &matched.reason {
+            Some(why) => format!("Question raised: {} {why}", matched.text),
+            None => format!("Question raised: {}", matched.text),
+        };
         let body = build_decision_body(&context, answer, tradeoffs);
         let entry = format!("### {heading}\n\n{body}");
 
