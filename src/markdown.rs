@@ -68,6 +68,13 @@ pub struct OpenQuestion {
     pub source: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionFormat {
+    Callout,
+    Details,
+    LegacyChecklist,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct QuestionItem {
     pub text: String,
@@ -80,7 +87,7 @@ pub struct QuestionItem {
     #[serde(skip_serializing)]
     pub end_line: usize,
     #[serde(skip_serializing)]
-    pub is_details_block: bool,
+    pub format: QuestionFormat,
     pub source: String,
     pub feature: Option<String>,
     pub resolved: bool,
@@ -375,7 +382,28 @@ pub fn extract_questions(
                 continue;
             }
 
-            // 1. Collapsible `<details><summary>[ ]|[x] [high|low] ...</summary>...</details>` question block
+            // 1. Native collapsible `> [!question]-` / `> [!question]+` callout question block
+            if let Some(after_gt) = trimmed.strip_prefix('>') {
+                let header_trim = after_gt.trim_start();
+                let header_lower = header_trim.to_ascii_lowercase();
+                if header_lower.starts_with("[!question]-")
+                    || header_lower.starts_with("[!question]+")
+                {
+                    let mut end_idx = idx;
+                    while end_idx + 1 < limit && lines[end_idx + 1].trim_start().starts_with('>') {
+                        end_idx += 1;
+                    }
+                    if let Some(item) =
+                        parse_callout_question(&lines, idx, end_idx, source_label, feature)
+                    {
+                        results.push(item);
+                    }
+                    idx = end_idx + 1;
+                    continue;
+                }
+            }
+
+            // 2. Collapsible `<details><summary>[ ]|[x] [high|low] ...</summary>...</details>` question block
             let trimmed_lower = trimmed.to_ascii_lowercase();
             if (trimmed_lower.starts_with("<details>") || trimmed_lower.starts_with("<details "))
                 && let Some(close_idx) = find_closing_details(&lines, idx, limit)
@@ -389,7 +417,7 @@ pub fn extract_questions(
                 continue;
             }
 
-            // 2. Legacy `- [ ]` / `- [x]` checklist question item
+            // 3. Legacy `- [ ]` / `- [x]` checklist question item
             let parsed = trimmed
                 .strip_prefix("- [ ] ")
                 .or_else(|| trimmed.strip_prefix("* [ ] "))
@@ -418,7 +446,7 @@ pub fn extract_questions(
                         answer: answer.map(ToOwned::to_owned),
                         line: idx + 1,
                         end_line: idx + 1,
-                        is_details_block: false,
+                        format: QuestionFormat::LegacyChecklist,
                         source: source_label.to_string(),
                         feature: feature.map(ToOwned::to_owned),
                         resolved,
@@ -431,6 +459,113 @@ pub fn extract_questions(
     }
 
     results
+}
+
+fn parse_callout_question(
+    lines: &[&str],
+    start_idx: usize,
+    end_idx: usize,
+    source_label: &str,
+    feature: Option<&str>,
+) -> Option<QuestionItem> {
+    let header_raw = lines[start_idx].trim_start().strip_prefix('>')?.trim_start();
+    // Strip `[!question]-` or `[!question]+` (12 ASCII bytes)
+    let mut rest = header_raw.get(12..)?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+
+    let mut resolved = false;
+    let mut priority = QuestionPriority::Low;
+
+    // Accept status (`[resolved]` / `[x]` / `[ ]`) and priority (`[high]` / `[low]`) in any order,
+    // with or without inline code backticks.
+    for _ in 0..2 {
+        if let Some((is_res, after)) = strip_callout_status_prefix(rest) {
+            if is_res {
+                resolved = true;
+            }
+            rest = after;
+            continue;
+        }
+        let (p, after) = parse_priority_prefix(rest);
+        if after.len() < rest.len() {
+            priority = p;
+            rest = after;
+            continue;
+        }
+        break;
+    }
+
+    let mut text = rest.trim();
+    if resolved {
+        text = strip_resolved_suffix(text);
+    }
+    if text.is_empty() {
+        return None;
+    }
+
+    let mut reason = None;
+    let mut answer = None;
+
+    for line in lines.iter().take(end_idx + 1).skip(start_idx + 1) {
+        let trimmed = line
+            .trim_start()
+            .strip_prefix('>')
+            .unwrap_or(line)
+            .trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if reason.is_none()
+            && let Some(val) = strip_bold_field(trimmed, &lower, "**why:**")
+        {
+            reason = Some(val.to_string());
+        } else if answer.is_none()
+            && lower.starts_with("**answer")
+            && let Some(colon_end) = trimmed.find(":**")
+        {
+            let val = trimmed[colon_end + 3..].trim();
+            if !val.is_empty() {
+                answer = Some(val.to_string());
+            }
+        }
+    }
+
+    Some(QuestionItem {
+        text: text.to_string(),
+        priority,
+        reason,
+        answer,
+        line: start_idx + 1,
+        end_line: end_idx + 1,
+        format: QuestionFormat::Callout,
+        source: source_label.to_string(),
+        feature: feature.map(ToOwned::to_owned),
+        resolved,
+    })
+}
+
+fn strip_callout_status_prefix(input: &str) -> Option<(bool, &str)> {
+    let trimmed = input.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    for (prefix, is_resolved) in [
+        ("`[resolved]`", true),
+        ("[resolved]", true),
+        ("`[x]`", true),
+        ("[x]", true),
+        ("`[ ]`", false),
+        ("[ ]", false),
+    ] {
+        if lower.starts_with(prefix) {
+            let after = &trimmed[prefix.len()..];
+            if after.is_empty() || after.starts_with(char::is_whitespace) {
+                return Some((is_resolved, after.trim_start()));
+            }
+        }
+    }
+    None
 }
 
 fn find_closing_details(lines: &[&str], start_idx: usize, limit: usize) -> Option<usize> {
@@ -513,7 +648,7 @@ fn parse_details_question(
         answer,
         line: summary_idx + 1,
         end_line: close_idx + 1,
-        is_details_block: true,
+        format: QuestionFormat::Details,
         source: source_label.to_string(),
         feature: feature.map(ToOwned::to_owned),
         resolved,
@@ -791,7 +926,7 @@ Regular collapsible example block.
         assert_eq!(items.len(), 4);
 
         assert!(!items[0].resolved);
-        assert!(items[0].is_details_block);
+        assert_eq!(items[0].format, QuestionFormat::Details);
         assert_eq!(items[0].priority, QuestionPriority::High);
         assert_eq!(items[0].text, "What is the production ZTP server IP?");
         assert_eq!(
@@ -801,7 +936,7 @@ Regular collapsible example block.
         assert_eq!(items[0].answer, None);
 
         assert!(items[1].resolved);
-        assert!(items[1].is_details_block);
+        assert_eq!(items[1].format, QuestionFormat::Details);
         assert_eq!(items[1].priority, QuestionPriority::Low);
         assert_eq!(items[1].text, "Should metrics use port 9100?");
         assert_eq!(
@@ -813,13 +948,57 @@ Regular collapsible example block.
             Some("Use 9100 on localhost only.")
         );
 
-        assert!(!items[2].is_details_block);
+        assert_eq!(items[2].format, QuestionFormat::LegacyChecklist);
         assert_eq!(items[2].priority, QuestionPriority::High);
         assert_eq!(items[2].text, "Legacy high-priority checklist question?");
 
-        assert!(!items[3].is_details_block);
+        assert_eq!(items[3].format, QuestionFormat::LegacyChecklist);
         assert_eq!(items[3].priority, QuestionPriority::Low);
         assert_eq!(items[3].text, "Legacy default-priority question?");
+    }
+
+    #[test]
+    fn extracts_collapsible_question_callouts_with_priority_reason_and_answer() {
+        let md = "\
+## Decisions | Choices & Open Questions
+
+> [!question]- `[high]` What is the production ZTP server IP?
+> **Why:** DHCP option 67 and firewall rules need it.
+
+> [!question]- `[resolved]` `[low]` Should metrics use port 9100? (Resolved 2026-12-15)
+> **Why:** Keep Prometheus scraping predictable.
+>
+> **Answer (2026-12-15):** Use 9100 on localhost only.
+";
+        let items = extract_questions(
+            md,
+            "features/01-ztp/implementation.md",
+            Some("01-ztp"),
+        );
+        assert_eq!(items.len(), 2);
+
+        assert!(!items[0].resolved);
+        assert_eq!(items[0].format, QuestionFormat::Callout);
+        assert_eq!(items[0].priority, QuestionPriority::High);
+        assert_eq!(items[0].text, "What is the production ZTP server IP?");
+        assert_eq!(
+            items[0].reason.as_deref(),
+            Some("DHCP option 67 and firewall rules need it.")
+        );
+        assert_eq!(items[0].answer, None);
+
+        assert!(items[1].resolved);
+        assert_eq!(items[1].format, QuestionFormat::Callout);
+        assert_eq!(items[1].priority, QuestionPriority::Low);
+        assert_eq!(items[1].text, "Should metrics use port 9100?");
+        assert_eq!(
+            items[1].reason.as_deref(),
+            Some("Keep Prometheus scraping predictable.")
+        );
+        assert_eq!(
+            items[1].answer.as_deref(),
+            Some("Use 9100 on localhost only.")
+        );
     }
 
     #[test]

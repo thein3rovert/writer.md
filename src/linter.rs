@@ -1,4 +1,4 @@
-use crate::markdown::{extract_questions, parse_frontmatter};
+use crate::markdown::{QuestionFormat, extract_questions, parse_frontmatter};
 use crate::schema::{DocStatus, DocType};
 use chrono::NaiveDate;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -118,6 +118,7 @@ impl Default for LintConfig {
                 "warning".to_string(),
                 "important".to_string(),
                 "example".to_string(),
+                "question".to_string(),
             ],
             example_collapse_mode: ExampleCollapseMode::Collapsed,
             example_style: ExampleStyle::Any,
@@ -1189,8 +1190,16 @@ fn check_section_rules(
                     }
                 }
             }
-            SectionBlock::BlockQuote { word_count, .. } => {
-                chunk_words += word_count;
+            SectionBlock::BlockQuote {
+                callout_kind,
+                word_count,
+            } => {
+                let is_question_callout = callout_kind
+                    .as_deref()
+                    .is_some_and(|k| k.eq_ignore_ascii_case("question"));
+                if !is_question_callout {
+                    chunk_words += word_count;
+                }
             }
             SectionBlock::List { word_count, .. } => {
                 chunk_words += word_count;
@@ -1331,7 +1340,7 @@ fn check_question_structure(
     }
 
     for q in extract_questions(markdown, file, None) {
-        if !q.is_details_block {
+        if q.format == QuestionFormat::LegacyChecklist {
             push_diag(
                 diagnostics,
                 file,
@@ -1339,10 +1348,10 @@ fn check_question_structure(
                 "question-structure",
                 config.question_structure,
                 format!(
-                    "Question `{}` must use a collapsible `<details><summary>` block with a `**Why:**` reason.",
+                    "Question `{}` must use a collapsible `> [!question]-` callout (or `<details><summary>`) with a `**Why:**` reason.",
                     q.text
                 ),
-                "Record questions via `writer question add \"<question>\" --reason \"<why>\"` (or wrap in `<details><summary>[ ] [low|high] <question></summary>` with a `**Why:** <reason>` line)."
+                "Record questions via `writer question add \"<question>\" --reason \"<why>\"` (which emits a collapsible `> [!question]-` callout with `> **Why:** <reason>`)."
                     .to_string(),
             );
         } else if q.reason.is_none() {
@@ -1353,10 +1362,10 @@ fn check_question_structure(
                 "question-structure",
                 config.question_structure,
                 format!(
-                    "Question `{}` is missing a `**Why:**` reason inside its `<details>` block.",
+                    "Question `{}` is missing a `**Why:**` reason inside its collapsible question block.",
                     q.text
                 ),
-                "Add a `**Why:** <reason>` line inside the `<details>` block explaining why this question matters."
+                "Add a `**Why:** <reason>` line inside the collapsible question block explaining why this question matters."
                     .to_string(),
             );
         }
@@ -2576,6 +2585,6 @@ Record durable choices below with Context, Decision, and Trade-offs.
         assert!(q_diags[0].message.contains("Missing reason inside details?"));
         assert!(q_diags[0].message.contains("**Why:**"));
         assert!(q_diags[1].message.contains("Bare legacy checklist question?"));
-        assert!(q_diags[1].message.contains("<details><summary>"));
+        assert!(q_diags[1].message.contains("[!question]-"));
     }
 }

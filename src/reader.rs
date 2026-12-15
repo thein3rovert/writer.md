@@ -555,8 +555,8 @@ pub fn active_rules(cfg: &LintConfig) -> RulesDocument {
         LintRuleSpec {
             id: "question-structure",
             severity: cfg.question_structure.as_str().to_string(),
-            threshold: "Require collapsible `<details><summary>` block and `**Why:**` reason on every question".to_string(),
-            description: "Ensures every recorded question uses a collapsible `<details><summary>` block and explains why it matters via `**Why:**`.",
+            threshold: "Require collapsible `> [!question]-` callout (or `<details>`) and `**Why:**` reason on every question".to_string(),
+            description: "Ensures every recorded question uses a collapsible `> [!question]-` callout (or `<details><summary>`) and explains why it matters via `**Why:**`.",
         },
         LintRuleSpec {
             id: "questions-index-sync",
@@ -648,7 +648,7 @@ pub fn agent_instructions() -> &'static str {
         "- Open narrative sections with prose (2–5 sentences following Context -> Explanation -> Outcome), not bullet lists.\n",
         "- Keep bullets scannable (<= 6 items, <= 2 nesting levels, <= 25 words each); pair concept/usage sections with a code block, collapsible `> [!example]- <Title>` callout, or `<details><summary>...</summary></details>` block; add prose next to diagrams; wrap `<placeholder>` tokens in backticks; use structured callouts (`[!tip]`, `[!note]`, `[!warning]`, `[!important]`, `[!example]-`) instead of `**Warning:**`.\n",
         "- Format every dated `### YYYY-MM-DD | <Title>` decision inside `Decisions` sections with three separate paragraphs in order: `**Context:**`, `**Decision:**`, and `**Trade-offs:**`.\n",
-        "- Record every question via `writer question add \"<question>\" --reason \"<why>\"` (collapsible `<details>` + `**Why:**` required; feature questions auto-sync into `03-decisions.md`, or run `writer question sync`).\n",
+        "- Record every question via `writer question add \"<question>\" --reason \"<why>\"` (collapsible `> [!question]-` callout + `**Why:**` required; feature questions auto-sync into `03-decisions.md`, or run `writer question sync`).\n",
         "- If a command exits with `LINT_FAILED`, no file was modified—fix every reported line/rule using its `hint` and retry, or run `writer check` to verify the whole project.\n\n",
         "</CRITICAL_INSTRUCTION>\n",
         "<!-- WRITER.MD GUIDELINES END -->\n"

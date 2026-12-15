@@ -2,7 +2,7 @@ use crate::editor::append_section_body;
 use crate::error::{Result, WriterError};
 use crate::linter::{LintConfig, lint_markdown};
 use crate::markdown::{
-    QUESTIONS_INDEX_END, QUESTIONS_INDEX_START, QuestionItem, QuestionPriority,
+    QUESTIONS_INDEX_END, QUESTIONS_INDEX_START, QuestionFormat, QuestionItem, QuestionPriority,
     extract_open_questions, extract_questions, extract_section, update_frontmatter_field,
 };
 use crate::scaffold::validate_slug;
@@ -254,7 +254,7 @@ pub fn add_question(
     })?;
 
     let block = format!(
-        "<details>\n<summary>[ ] [{}] {question}</summary>\n\n**Why:** {reason}\n\n</details>",
+        "> [!question]- `[{}]` {question}\n> **Why:** {reason}",
         input.priority.as_str()
     );
     let candidate = if input.feature.is_none() && existing.contains(QUESTIONS_INDEX_START) {
@@ -356,37 +356,55 @@ pub fn resolve_question(
     let matched = matches[0];
     let mut lines: Vec<String> = existing.lines().map(ToOwned::to_owned).collect();
     let target_idx = matched.line - 1;
-    if matched.is_details_block {
-        lines[target_idx] = format!(
-            "<summary>[x] [{}] {} (Resolved {})</summary>",
-            matched.priority.as_str(),
-            matched.text,
-            input.date
-        );
-        let close_idx = matched.end_line - 1;
-        let answer_line = format!(
-            "**Answer ({}):** {}",
-            input.date,
-            ensure_sentence_end(answer)
-        );
-        let needs_leading_blank = close_idx > 0 && !lines[close_idx - 1].trim().is_empty();
-        let mut insert_lines = Vec::with_capacity(3);
-        if needs_leading_blank {
-            insert_lines.push(String::new());
+    match matched.format {
+        QuestionFormat::Callout => {
+            lines[target_idx] = format!(
+                "> [!question]- `[resolved]` `[{}]` {} (Resolved {})",
+                matched.priority.as_str(),
+                matched.text,
+                input.date
+            );
+            let insert_at = matched.end_line;
+            let answer_line = format!(
+                "> **Answer ({}):** {}",
+                input.date,
+                ensure_sentence_end(answer)
+            );
+            lines.splice(insert_at..insert_at, [">".to_string(), answer_line]);
         }
-        insert_lines.push(answer_line);
-        insert_lines.push(String::new());
-        lines.splice(close_idx..close_idx, insert_lines);
-    } else {
-        let prio_prefix = if matched.priority == QuestionPriority::High {
-            "[high] "
-        } else {
-            ""
-        };
-        lines[target_idx] = format!(
-            "- [x] {prio_prefix}{} — Resolved ({}): {}",
-            matched.text, input.date, answer
-        );
+        QuestionFormat::Details => {
+            lines[target_idx] = format!(
+                "<summary>[x] [{}] {} (Resolved {})</summary>",
+                matched.priority.as_str(),
+                matched.text,
+                input.date
+            );
+            let close_idx = matched.end_line - 1;
+            let answer_line = format!(
+                "**Answer ({}):** {}",
+                input.date,
+                ensure_sentence_end(answer)
+            );
+            let needs_leading_blank = close_idx > 0 && !lines[close_idx - 1].trim().is_empty();
+            let mut insert_lines = Vec::with_capacity(3);
+            if needs_leading_blank {
+                insert_lines.push(String::new());
+            }
+            insert_lines.push(answer_line);
+            insert_lines.push(String::new());
+            lines.splice(close_idx..close_idx, insert_lines);
+        }
+        QuestionFormat::LegacyChecklist => {
+            let prio_prefix = if matched.priority == QuestionPriority::High {
+                "[high] "
+            } else {
+                ""
+            };
+            lines[target_idx] = format!(
+                "- [x] {prio_prefix}{} — Resolved ({}): {}",
+                matched.text, input.date, answer
+            );
+        }
     }
 
     let mut candidate = lines.join("\n");
@@ -565,17 +583,19 @@ fn collect_feature_questions(project_dir: &Path) -> Result<Vec<QuestionItem>> {
 
 pub(crate) fn format_synced_question_summary(q: &QuestionItem) -> String {
     let slug = q.feature.as_deref().unwrap_or("feature");
-    let marker = if q.resolved { "x" } else { " " };
-    let status_suffix = if q.resolved {
-        format!(" ({slug}, Resolved)")
+    if q.resolved {
+        format!(
+            "> [!question]- `[resolved]` `[{}]` {} (`{slug}`)",
+            q.priority.as_str(),
+            q.text
+        )
     } else {
-        format!(" ({slug})")
-    };
-    format!(
-        "<summary>[{marker}] [{}] {}{status_suffix}</summary>",
-        q.priority.as_str(),
-        q.text
-    )
+        format!(
+            "> [!question]- `[{}]` {} (`{slug}`)",
+            q.priority.as_str(),
+            q.text
+        )
+    }
 }
 
 fn render_questions_index_block(questions: &[QuestionItem]) -> String {
@@ -591,20 +611,16 @@ fn render_questions_index_block(questions: &[QuestionItem]) -> String {
         let wiki_target = q.source.strip_suffix(".md").unwrap_or(&q.source);
 
         parts.push(String::new());
-        parts.push("<details>".to_string());
         parts.push(format_synced_question_summary(q));
-        parts.push(String::new());
-        parts.push(format!("**Source:** [[{wiki_target}|{slug}]] (L{})", q.line));
+        parts.push(format!("> **Source:** [[{wiki_target}|{slug}]] (L{})", q.line));
         if let Some(why) = &q.reason {
-            parts.push(String::new());
-            parts.push(format!("**Why:** {why}"));
+            parts.push(">".to_string());
+            parts.push(format!("> **Why:** {why}"));
         }
         if let Some(ans) = &q.answer {
-            parts.push(String::new());
-            parts.push(format!("**Answer:** {ans}"));
+            parts.push(">".to_string());
+            parts.push(format!("> **Answer:** {ans}"));
         }
-        parts.push(String::new());
-        parts.push("</details>".to_string());
     }
 
     parts.push(QUESTIONS_INDEX_END.to_string());

@@ -137,10 +137,10 @@ fn structured_updates_decisions_and_question_promotion_format_cleanly() {
     let decisions = fs::read_to_string(project_dir.join("03-decisions.md")).unwrap();
     assert!(decisions.contains("### 2026-12-06 | Use Local Markdown Storage"));
     assert!(decisions.contains(
-        "<summary>[x] [low] Should strict lint mode block warnings by default? (Resolved 2026-12-07)</summary>"
+        "> [!question]- `[resolved]` `[low]` Should strict lint mode block warnings by default? (Resolved 2026-12-07)"
     ));
     assert!(decisions.contains(
-        "**Answer (2026-12-07):** Keep warnings non-blocking by default and require --strict to fail on warnings."
+        "> **Answer (2026-12-07):** Keep warnings non-blocking by default and require --strict to fail on warnings."
     ));
     assert!(decisions.contains("### 2026-12-07 | Default Warning Behavior"));
 
@@ -598,14 +598,14 @@ fn question_list_filters_open_resolved_all_feature_priority_and_collapsible_deta
         .assert()
         .success();
 
-    // Verify `<details>` markdown structure in implementation.md
+    // Verify `> [!question]-` callout markdown structure in implementation.md
     let impl_after = fs::read_to_string(&impl_path).unwrap();
     assert!(impl_after.contains(
-        "<summary>[x] [low] Should sync retry on 429? (Resolved 2026-12-15)</summary>"
+        "> [!question]- `[resolved]` `[low]` Should sync retry on 429? (Resolved 2026-12-15)"
     ));
-    assert!(impl_after.contains("**Why:** Rate limits can occur during initial backfill."));
-    assert!(impl_after.contains("**Answer (2026-12-15):** Yes, retry 3 times with jitter."));
-    assert!(impl_after.contains("<summary>[ ] [high] What batch size should sync use?</summary>"));
+    assert!(impl_after.contains("> **Why:** Rate limits can occur during initial backfill."));
+    assert!(impl_after.contains("> **Answer (2026-12-15):** Yes, retry 3 times with jitter."));
+    assert!(impl_after.contains("> [!question]- `[high]` What batch size should sync use?"));
 
     // 1. Default `question list` shows 3 open questions (1 high, 2 low), high sorted before low in feature group
     let list_out = writer_cmd()
@@ -787,10 +787,10 @@ fn feature_questions_auto_sync_into_decisions_without_double_counting() {
     assert!(decisions.contains("<!-- WRITER:QUESTIONS-INDEX START -->"));
     assert!(decisions.contains("### Feature Questions | Synced Index"));
     assert!(decisions.contains(
-        "<summary>[ ] [high] Which retry cap should sync enforce? (01-sync-engine)</summary>"
+        "> [!question]- `[high]` Which retry cap should sync enforce? (`01-sync-engine`)"
     ));
-    assert!(decisions.contains("**Source:** [[features/01-sync-engine/implementation|01-sync-engine]]"));
-    assert!(decisions.contains("**Why:** Prevents runaway retry loops on 5xx spikes."));
+    assert!(decisions.contains("> **Source:** [[features/01-sync-engine/implementation|01-sync-engine]]"));
+    assert!(decisions.contains("> **Why:** Prevents runaway retry loops on 5xx spikes."));
     assert!(decisions.contains("<!-- WRITER:QUESTIONS-INDEX END -->"));
 
     // 2. Add a project-wide question -> must insert ABOVE the synced index marker
@@ -860,9 +860,9 @@ fn feature_questions_auto_sync_into_decisions_without_double_counting() {
 
     let decisions_resolved = fs::read_to_string(&decisions_path).unwrap();
     assert!(decisions_resolved.contains(
-        "<summary>[x] [high] Which retry cap should sync enforce? (01-sync-engine, Resolved)</summary>"
+        "> [!question]- `[resolved]` `[high]` Which retry cap should sync enforce? (`01-sync-engine`)"
     ));
-    assert!(decisions_resolved.contains("**Answer:** Cap retries at 3 attempts with jitter."));
+    assert!(decisions_resolved.contains("> **Answer:** Cap retries at 3 attempts with jitter."));
 
     // 5. Explicit `writer question sync` is idempotent when already up to date
     writer_cmd()
@@ -894,7 +894,7 @@ fn feature_questions_auto_sync_into_decisions_without_double_counting() {
             "--section",
             "Decisions",
             "--content",
-            "<details>\n<summary>[ ] [low] Unsynced manual question?</summary>\n\n**Why:** Added directly via section append.\n\n</details>",
+            "> [!question]- `[low]` Unsynced manual question?\n> **Why:** Added directly via section append.",
         ])
         .assert()
         .success();
@@ -909,7 +909,7 @@ fn feature_questions_auto_sync_into_decisions_without_double_counting() {
         .stderr(predicate::str::contains("Unsynced manual question?"))
         .stderr(predicate::str::contains("writer question sync"));
 
-    // 7. A `<details>` question without `**Why:**` MUST be blocked by `question-structure`
+    // 7. A `> [!question]-` callout without `**Why:**` MUST be blocked by `question-structure`
     let before_bad = fs::read_to_string(&impl_path).unwrap();
     writer_cmd()
         .current_dir(&repo)
@@ -921,7 +921,7 @@ fn feature_questions_auto_sync_into_decisions_without_double_counting() {
             "--section",
             "Decisions",
             "--content",
-            "<details>\n<summary>[ ] [low] Question with no why?</summary>\n\n</details>",
+            "> [!question]- `[low]` Question with no why?",
         ])
         .assert()
         .failure()
