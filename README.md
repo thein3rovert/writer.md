@@ -99,6 +99,7 @@ Feature folders are auto-numbered (`01-`, `02-`, ...) so sidebars sort chronolog
 ### Orient and read
 ```bash
 writer status --plain
+writer question list --plain
 writer list --projects --plain
 writer outline architecture --plain
 writer view overview --section Stack

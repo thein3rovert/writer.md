@@ -46,6 +46,15 @@ pub struct OpenQuestion {
     pub source: String,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct QuestionItem {
+    pub text: String,
+    pub line: usize,
+    pub source: String,
+    pub feature: Option<String>,
+    pub resolved: bool,
+}
+
 pub fn parse_frontmatter(markdown: &str) -> Frontmatter {
     let lines: Vec<&str> = markdown.lines().collect();
     if lines.first().map(|l| l.trim()) != Some("---") {
@@ -280,7 +289,11 @@ pub fn extract_section(markdown: &str, query: &str, path: &Path) -> Result<Secti
     })
 }
 
-pub fn extract_open_questions(markdown: &str, source_label: &str) -> Vec<OpenQuestion> {
+pub fn extract_questions(
+    markdown: &str,
+    source_label: &str,
+    feature: Option<&str>,
+) -> Vec<QuestionItem> {
     let lines: Vec<&str> = markdown.lines().collect();
     let outline = extract_outline(markdown);
     let mut results = Vec::new();
@@ -290,11 +303,11 @@ pub fn extract_open_questions(markdown: &str, source_label: &str) -> Vec<OpenQue
             continue;
         }
         let lower = heading.text.to_ascii_lowercase();
-        let is_question_section = lower.contains("question");
-        if !is_question_section {
+        if !lower.contains("question") {
             continue;
         }
 
+        let mut active_fence: Option<(char, usize)> = None;
         for (offset, line) in lines
             .iter()
             .enumerate()
@@ -302,16 +315,43 @@ pub fn extract_open_questions(markdown: &str, source_label: &str) -> Vec<OpenQue
             .skip(heading.start_line)
         {
             let trimmed = line.trim_start();
-            if let Some(rest) = trimmed
+            if let Some((fence_char, fence_len)) = active_fence {
+                if let Some((c, len)) = detect_fence_marker(trimmed)
+                    && c == fence_char
+                    && len >= fence_len
+                    && trimmed[len..].trim().is_empty()
+                {
+                    active_fence = None;
+                }
+                continue;
+            }
+            if let Some(marker) = detect_fence_marker(trimmed) {
+                active_fence = Some(marker);
+                continue;
+            }
+
+            let parsed = trimmed
                 .strip_prefix("- [ ] ")
                 .or_else(|| trimmed.strip_prefix("* [ ] "))
-            {
+                .map(|rest| (false, rest))
+                .or_else(|| {
+                    trimmed
+                        .strip_prefix("- [x] ")
+                        .or_else(|| trimmed.strip_prefix("- [X] "))
+                        .or_else(|| trimmed.strip_prefix("* [x] "))
+                        .or_else(|| trimmed.strip_prefix("* [X] "))
+                        .map(|rest| (true, rest))
+                });
+
+            if let Some((resolved, rest)) = parsed {
                 let text = rest.trim();
                 if !text.is_empty() {
-                    results.push(OpenQuestion {
+                    results.push(QuestionItem {
                         text: text.to_string(),
                         line: offset + 1,
                         source: source_label.to_string(),
+                        feature: feature.map(ToOwned::to_owned),
+                        resolved,
                     });
                 }
             }
@@ -319,6 +359,18 @@ pub fn extract_open_questions(markdown: &str, source_label: &str) -> Vec<OpenQue
     }
 
     results
+}
+
+pub fn extract_open_questions(markdown: &str, source_label: &str) -> Vec<OpenQuestion> {
+    extract_questions(markdown, source_label, None)
+        .into_iter()
+        .filter(|q| !q.resolved)
+        .map(|q| OpenQuestion {
+            text: q.text,
+            line: q.line,
+            source: q.source,
+        })
+        .collect()
 }
 
 pub fn detect_fence_marker(trimmed_line: &str) -> Option<(char, usize)> {
@@ -457,5 +509,30 @@ More text.
         assert_eq!(questions.len(), 2);
         assert_eq!(questions[0].text, "Should tokens rotate every 15 minutes?");
         assert_eq!(questions[1].text, "How should offline retries behave?");
+    }
+
+    #[test]
+    fn extracts_open_and_resolved_questions_skipping_code_fences() {
+        let md = "\
+## Decisions | Choices & Open Questions
+
+- [ ] Open one?
+- [x] Closed one — Resolved (2026-12-07): Done.
+- [X] Closed uppercase?
+
+```markdown
+- [ ] Fake checklist inside code fence
+```
+";
+        let items = extract_questions(
+            md,
+            "features/01-auth/implementation.md",
+            Some("01-auth"),
+        );
+        assert_eq!(items.len(), 3);
+        assert!(!items[0].resolved);
+        assert_eq!(items[0].feature.as_deref(), Some("01-auth"));
+        assert!(items[1].resolved);
+        assert!(items[2].resolved);
     }
 }

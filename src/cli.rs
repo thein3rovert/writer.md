@@ -12,8 +12,8 @@ use crate::lifecycle::{
 };
 use crate::linter::LintReport;
 use crate::reader::{
-    active_rules, agent_instructions, list_feature_files, list_projects, outline_note,
-    read_project_status, view_note,
+    QuestionFilter, active_rules, agent_instructions, list_feature_files, list_projects,
+    list_questions, outline_note, read_project_status, view_note,
 };
 use crate::scaffold::{
     AGENTS_FILE, InitProjectOptions, apply_agents_guidelines, create_feature, create_fix,
@@ -300,6 +300,28 @@ pub enum DecisionAction {
 
 #[derive(Debug, Subcommand)]
 pub enum QuestionAction {
+    /// List open (or resolved/all) questions across the project or for a single feature
+    List {
+        /// Filter to a single feature's implementation.md (supports unnumbered shorthands)
+        #[arg(long, conflicts_with = "project_only")]
+        feature: Option<String>,
+
+        /// Show only project-wide questions from 03-decisions.md
+        #[arg(long, conflicts_with = "feature")]
+        project_only: bool,
+
+        /// Include both open and resolved questions
+        #[arg(long, conflicts_with = "resolved")]
+        all: bool,
+
+        /// Show only resolved questions (`- [x]`)
+        #[arg(long, conflicts_with = "all")]
+        resolved: bool,
+
+        /// Compact plain-text output for AI agents and scripts
+        #[arg(long)]
+        plain: bool,
+    },
     /// Add an open question to 03-decisions.md (or feature implementation.md with --feature)
     Add {
         /// Question text
@@ -1209,9 +1231,78 @@ fn run_question(action: QuestionAction, opts: RunOpts<'_>) -> Result<()> {
     let as_json = opts.json;
     let cwd = current_dir()?;
     let ctx = resolve_context(opts.config, opts.project, opts.dir, &cwd)?;
-    let (_, project_dir) = ctx.require_project()?;
+    let (project_slug, project_dir) = ctx.require_project()?;
 
     match action {
+        QuestionAction::List {
+            feature,
+            project_only,
+            all,
+            resolved,
+            plain,
+        } => {
+            let filter = if all {
+                QuestionFilter::All
+            } else if resolved {
+                QuestionFilter::Resolved
+            } else {
+                QuestionFilter::Open
+            };
+            let report = list_questions(
+                project_dir,
+                project_slug,
+                feature.as_deref(),
+                project_only,
+                filter,
+            )?;
+
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                return Ok(());
+            }
+
+            if plain {
+                if report.questions.is_empty() {
+                    println!("questions: 0");
+                } else {
+                    for q in &report.questions {
+                        let state = if q.resolved { "resolved" } else { "open" };
+                        println!("{state} {}:L{} {}", q.source, q.line, q.text);
+                    }
+                }
+                return Ok(());
+            }
+
+            let heading = match filter {
+                QuestionFilter::Open => format!("Open Questions ({}):", report.open_count),
+                QuestionFilter::Resolved => {
+                    format!("Resolved Questions ({}):", report.resolved_count)
+                }
+                QuestionFilter::All => format!(
+                    "Questions ({} total: {} open, {} resolved):",
+                    report.questions.len(),
+                    report.open_count,
+                    report.resolved_count
+                ),
+            };
+            println!("{heading}");
+
+            if report.questions.is_empty() {
+                println!("  (none)");
+                return Ok(());
+            }
+
+            let mut current_source: Option<&str> = None;
+            for q in &report.questions {
+                if current_source != Some(q.source.as_str()) {
+                    println!("\n{}:", q.source);
+                    current_source = Some(q.source.as_str());
+                }
+                let marker = if q.resolved { "x" } else { " " };
+                println!("  - [{marker}] [L{}] {}", q.line, q.text);
+            }
+            Ok(())
+        }
         QuestionAction::Add {
             text,
             feature,

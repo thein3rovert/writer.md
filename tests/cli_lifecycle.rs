@@ -499,3 +499,131 @@ fn enforces_required_tradeoffs_and_strict_decision_structure_on_cli_and_section_
         .assert()
         .success();
 }
+
+#[test]
+fn question_list_filters_open_resolved_all_feature_and_project_only() {
+    let tmp = TempDir::new().unwrap();
+    let (_vault, cfg, repo) = setup_project_with_feature(&tmp);
+
+    // Add 1 project-wide question and 2 feature questions
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "add", "Which storage backend should we standardize on?"])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "add",
+            "Should sync retry on 429?",
+            "--feature",
+            "sync-engine",
+        ])
+        .assert()
+        .success();
+
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "add",
+            "What batch size should sync use?",
+            "--feature",
+            "sync-engine",
+        ])
+        .assert()
+        .success();
+
+    // Resolve one feature question
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args([
+            "question",
+            "resolve",
+            "429",
+            "--feature",
+            "sync-engine",
+            "--answer",
+            "Yes, retry 3 times with jitter.",
+            "--date",
+            "2026-12-15",
+        ])
+        .assert()
+        .success();
+
+    // 1. Default `question list` shows 2 open questions grouped by source, excluding resolved
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Open Questions (2):"))
+        .stdout(predicate::str::contains("03-decisions.md:"))
+        .stdout(predicate::str::contains("Which storage backend should we standardize on?"))
+        .stdout(predicate::str::contains("features/01-sync-engine/implementation.md:"))
+        .stdout(predicate::str::contains("What batch size should sync use?"))
+        .stdout(predicate::str::contains("Should sync retry on 429?").not());
+
+    // 2. `--feature sync-engine --plain` resolves unnumbered shorthand and filters to that feature
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "list", "--feature", "sync-engine", "--plain"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "open features/01-sync-engine/implementation.md:L",
+        ))
+        .stdout(predicate::str::contains("What batch size should sync use?"))
+        .stdout(predicate::str::contains("03-decisions.md").not());
+
+    // 3. `--project-only --plain` shows only 03-decisions.md
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "list", "--project-only", "--plain"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("open 03-decisions.md:L"))
+        .stdout(predicate::str::contains("features/01-sync-engine").not());
+
+    // 4. `--resolved --plain` shows only resolved questions
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "list", "--resolved", "--plain"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("resolved features/01-sync-engine/implementation.md:L"))
+        .stdout(predicate::str::contains("Should sync retry on 429?"))
+        .stdout(predicate::str::contains("What batch size should sync use?").not());
+
+    // 5. `--all --json` includes open and resolved with accurate counts
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "list", "--all", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"filter\": \"all\""))
+        .stdout(predicate::str::contains("\"open_count\": 2"))
+        .stdout(predicate::str::contains("\"resolved_count\": 1"))
+        .stdout(predicate::str::contains("\"resolved\": true"))
+        .stdout(predicate::str::contains("\"resolved\": false"));
+
+    // 6. Unknown feature exits non-zero cleanly
+    writer_cmd()
+        .current_dir(&repo)
+        .env("WRITER_MD_CONFIG", &cfg)
+        .args(["question", "list", "--feature", "does-not-exist"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("NOTE_NOT_FOUND"));
+}
